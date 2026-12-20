@@ -84,6 +84,46 @@ class V2Tests(unittest.TestCase):
         self.assertEqual(tok.decode(generate_utf8(Fake(),tok,[257],3)),"á")
         self.assertEqual(generate_utf8(Fake(),tok,[257],1),[])
 
+    def test_probability_reporting(self):
+        from chat import probability_reporter
+        import io
+        tok=HybridTokenizerV4()
+        class Fake:
+            cfg=ModelConfig(262,dim=8,layers=1,heads=2,hidden_dim=16,context=16)
+            def forward(self,ids):
+                z=np.zeros((1,len(ids[0]),262))
+                z[0,-1,ord("a")]=3
+                z[0,-1,ord("b")]=2
+                z[0,-1,0x80]=100  # invalid leading byte
+                return Tensor(z)
+        events=[]
+        def callback(*event):
+            events.append(event)
+        self.assertEqual(generate_utf8(Fake(),tok,[257],2,on_step=callback),[97,97])
+        self.assertEqual(len(events),2)
+        step,ids,base,sample,chosen=events[0]
+        self.assertEqual(step,1)
+        self.assertEqual(chosen,97)
+        self.assertIsNone(sample)
+        self.assertNotIn(0x80,ids)
+        self.assertAlmostEqual(float(base.sum()),1.)
+        self.assertAlmostEqual(float(base[ids==97][0]/base[ids==98][0]),np.e)
+        events.clear()
+        a=generate_utf8(Fake(),tok,[257],4,.7,2,52,on_step=callback)
+        b=generate_utf8(Fake(),tok,[257],4,.7,2,52)
+        self.assertEqual(a,b)
+        step,ids,base,sample,chosen=events[0]
+        self.assertAlmostEqual(float(sample.sum()),1.)
+        self.assertEqual(int(np.count_nonzero(sample)),2)
+        self.assertAlmostEqual(float(sample[ids==97][0]/sample[ids==98][0]),np.exp(1/.7))
+        stream=io.StringIO()
+        probability_reporter(tok,1,stream)(step,ids,base,sample,98)
+        out=stream.getvalue()
+        self.assertIn("P amostra",out)
+        self.assertIn("escolhido: 'b'",out)
+        self.assertIn("demais",out)
+        self.assertIn("Categoria",out)
+
     def test_dataset_checkpoint_and_restore(self):
         with tempfile.TemporaryDirectory() as temp:
             root=Path(temp)

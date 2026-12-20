@@ -123,6 +123,31 @@ aceita EOS enquanto houver bytes pendentes. Se o limite interromper um
 caractere, descarta somente o sufixo incompleto. Isso não conserta
 repetições, frases erradas ou falta de conhecimento.
 
+### Inspecionar probabilidades do próximo token
+
+Não é preciso retreinar. Para ver os 10 melhores candidatos a cada passo:
+
+```bash
+python3 chat.py --model checkpoints/pretrain-v1 --prompt "O dia está" \
+    --max-new-tokens 4 --show-probs 10
+```
+
+A opção também funciona com `--chat` e `--interactive`. Use
+`--show-probs 2048` para listar todos os candidatos válidos de um
+vocabulário de 2.048 IDs. Sem número, `--show-probs` mostra 10.
+A coluna **P válida** é o softmax (temperatura 1) dos logits sobre
+todos os tokens permitidos pelo filtro UTF-8, antes do top-k; "demais"
+agrega a massa não exibida. Com temperatura 0, o maior logit é escolhido
+deterministicamente. Com `--temperature 0.7 --top-k 30`, aparece também
+**P amostra**, a distribuição efetivamente usada para sortear o token.
+O asterisco marca a escolha, inclusive se não estiver entre os N melhores.
+O percentual é de um token, não de uma palavra inteira nem da correção
+da frase: tokens V4 podem ser bytes, caracteres, subpalavras, palavras ou
+expressões. Espaços aparecem entre aspas e bytes incompletos em hexadecimal.
+O relatório inclui EOS (fim do texto) e pode mostrar bytes descartados
+quando o limite de geração interrompe um caractere. É enviado a stderr;
+o texto gerado permanece em stdout.
+
 Modo interativo (cada pergunta é independente):
 ```bash
 python3 chat.py --model checkpoints/chat-v2 --interactive
