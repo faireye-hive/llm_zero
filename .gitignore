@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+*.pyc
+tokens/*
+!tokens/.gitkeep
+checkpoints/*
+!checkpoints/.gitkeep
+dataset/*
+!dataset/README.md
+!dataset/demo.txt
+tokenizer_v4.json
