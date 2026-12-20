@@ -26,6 +26,7 @@ llm-modular/
 │   └── llm.py             # rede e geração
 ├── split_dataset.py       # separação de treino e validação
 ├── prepare_dataset.py     # encode e memmap binário
+├── prepare_chat_dataset.py # JSONL de conversas + tokens de papel
 ├── data.py                # lotes, alvos deslocados
 ├── runtime.py             # CPU, CUDA, DDP, precisão
 ├── checkpoint.py          # serialização e carregamento
@@ -199,6 +200,63 @@ são lidos por memory mapping. Não é necessário tokenizar a cada passo.
 No aprendizado causal, para uma janela `[BOS, 100, 200, EOS]`, temos
 entrada `[BOS,100,200]` e alvo `[100,200,EOS]`. A loss é cross-entropy
 sobre todos os alvos.
+
+
+### 5A. Dados de conversas em JSONL (perguntas e respostas)
+
+Para datasets com um objeto JSON por linha, no formato:
+
+```json
+{"messages":[{"role":"user","content":"Bom dia!"},{"role":"assistant","content":"Bom dia! Como posso ajudar?"}]}
+```
+
+use `prepare_chat_dataset.py` no lugar das etapas 3–5:
+
+```bash
+python prepare_chat_dataset.py dataset/conversas.jsonl \
+    --output tokens/chat-v1 \
+    --vocab-size 1024 --min-freq 2 --val-fraction 0.10 --keep-splits
+```
+
+Cada conversa recebe BOS (257), USER (259), ASSISTANT (260) e EOS (258).
+O sistema opcional usa SYSTEM (261). A sintaxe JSON não é tokenizada;
+o conteúdo textual é preservado. O split agrupa perguntas iniciais idênticas
+no mesmo conjunto, e o vocabulário aprende exclusivamente a partir do treino.
+Para um corpus maior, experimente `--vocab-size 8192`.
+Para preservar os IDs de um modelo pré-treinado, use
+`--existing-tokenizer caminho/tokenizer_v4.json` em vez de criar outro vocabulário.
+
+A saída contém `train.bin`, `val.bin`, `tokenizer_v4.json` e
+`manifest.json`, compatíveis com os trainers existentes.
+A opção `--keep-splits` também grava as divisões JSONL para auditoria local.
+Não publique datasets privados ou checkpoints no repositório.
+
+Para testar em NumPy, com um conjunto de dados pequeno:
+
+```bash
+python -m educational_numpy.train --data tokens/chat-v1 \
+    --steps 1000 --dim 32 --layers 2 --heads 4 --hidden-dim 64 \
+    --context 64 --batch-size 4 --output checkpoints/chat-v1
+```
+
+A geração conversacional deve usar os mesmos marcadores reais do treino.
+Por exemplo, para o checkpoint NumPy:
+
+```python
+from educational_numpy.inference import load
+
+model, tok = load("checkpoints/chat-v1")
+prompt = [tok.SPECIAL["<BOS>"], tok.SPECIAL["<USER>"]]
+prompt += tok.encode("O que faz free -h?")
+prompt += [tok.SPECIAL["<ASSISTANT>"]]
+print(tok.decode(model.generate(prompt, max_new=40), errors="replace"))
+```
+
+**Objetivo atual:** previsão causal sobre todos os tokens. Não é SFT com
+loss mascarada somente nas respostas. Para pré-treinamento do zero, textos
+comuns e conversas podem ensinar linguagem por previsão do próximo token.
+Após o pré-treinamento, o modo assistant-only SFT poderá concentrar a loss
+nas respostas e no EOS, mantendo as perguntas no contexto de atenção.
 
 ## 6. Escolher tamanho e fazer o primeiro treinamento
 
