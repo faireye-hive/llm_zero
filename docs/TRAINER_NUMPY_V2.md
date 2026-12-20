@@ -148,6 +148,94 @@ O relatório inclui EOS (fim do texto) e pode mostrar bytes descartados
 quando o limite de geração interrompe um caractere. É enviado a stderr;
 o texto gerado permanece em stdout.
 
+### Beam Search: comparar caminhos
+
+```bash
+python3 chat.py --model checkpoints/pretrain-v1 --prompt "O dia está" \
+    --max-new-tokens 4 --beam-width 8 --show-beams 8
+```
+
+Sem `--beam-width`, a geração já existente continua igual. Com largura 8,
+mantemos até oito melhores caminhos, acumulando log P de cada token. O
+resultado é o caminho de maior ranking encontrado; a busca não garante o
+ótimo global. `--show-beams` lista os caminhos finais em stderr, inclusive
+se terminaram em EOS ou apenas no limite. As porcentagens pertencem a
+caminhos de IDs (não à frase somada sobre todas as segmentações).
+`--show-probs 10` pode ser combinado com beam para inspecionar a trajetória
+vencedora; um token escolhido pode não ser o maior localmente.
+
+Por padrão, o ranking é log P acumulado. Isso favorece caminhos curtos,
+inclusive EOS. Para experimentar o ranking normalizado use
+`--length-penalty 0.6` (log P dividido por comprimento elevado a 0.6,
+contando EOS quando presente). A probabilidade exibida permanece a
+acumulada sem essa penalidade. A busca evita caracteres UTF-8 incompletos
+sem renormalizar probabilidades; se esgotar os caminhos no limite,
+retorna o último conjunto de prefixos completos encontrado.
+
+### Prever palavras completas
+
+```bash
+python3 chat.py --model checkpoints/pretrain-v1 --prompt "O dia está" \
+    --predict-words 10 --word-beam-width 32 --word-max-tokens 8
+```
+
+A busca considera todos os tokens válidos de cada caminho ativo, incluindo
+bytes, caracteres, subpalavras, palavras e expressões. Soma a massa dos
+caminhos distintos que produzem a mesma primeira palavra **completa**
+(encerrada por separador não lexical ou EOS). Por exemplo, um token
+`' bonito'` e uma sequência `' ' + 'bo' + 'ni' + 'to'` podem contribuir
+para a mesma palavra se uma fronteira for encontrada. Espaços iniciais
+são permitidos. Usa a definição Unicode de palavra `\w+` do tokenizer:
+pontuação inicial, EOS antes da palavra ou emenda sem separador a uma
+última palavra do prompt contam em "sem nova palavra inicial".
+Palavras compostas por hífen podem ser divididas nessa definição.
+
+A pesquisa é limitada em largura e profundidade. Portanto, cada massa
+mostrada é um **limite inferior** da probabilidade da palavra, e não um
+ranking exato nem uma distribuição renormalizada sobre os resultados
+encontrados. O relatório separa demais palavras encontradas, caminhos
+sem uma palavra inicial, massa podada e caminhos sem fronteira até
+o limite. A soma dessas categorias e das palavras mostradas é 100%
+(salvo arredondamento). Aumentar largura e profundidade reduz a massa
+não investigada, ao custo de mais inferência. Não requer dicionário externo.
+
+### Pontuar frases ou continuações específicas
+
+```bash
+python3 chat.py --model checkpoints/pretrain-v1 \
+    --score "O dia está bonito." \
+    --score "O dia está fechado." \
+    --score "O dia está quente." \
+    --score-eos
+```
+
+Para comparar somente as continuações do **mesmo contexto tokenizado**:
+
+```bash
+python3 chat.py --model checkpoints/pretrain-v1 \
+    --score-prefix "O dia está" \
+    --score " bonito." --score " fechado." --score " quente."
+```
+
+Preserve o espaço no início da continuação. Prefixo e texto são codificados
+separadamente para não modificar os IDs já fornecidos ao modelo. O score
+usa teacher forcing: fornece ao modelo os tokens do candidato e acumula
+log P. Com `--score-eos`, inclui a chance de terminar naquele ponto.
+A tabela mostra P do caminho, log P, número de tokens, NLL/token
+e perplexidade (exp(NLL/token)). Ordena por log P acumulado;
+frases mais curtas tendem a ser favorecidas. Use log P quando a
+probabilidade ficar pequena demais para ser representada. O score usa
+uma segmentação canônica pelo tokenizer; não soma todas as segmentações
+alternativas e não indica a certeza factual ou gramatical de uma frase.
+Os valores não são normalizados entre candidatos.
+
+Os três modos de busca/diagnóstico são determinísticos, usam temperatura 1
+para a distribuição de escores, sem top-k, e o mesmo filtro UTF-8 de
+`--show-probs`. A configuração CLI mantém `--temperature 0` para esses
+modos (não há sorteio). Eles não alteram os pesos, não exigem outro
+tokenizer e não precisam de retreinamento. A distribuição filtrada
+não é necessariamente idêntica à distribuição de loss de treinamento.
+
 Modo interativo (cada pergunta é independente):
 ```bash
 python3 chat.py --model checkpoints/chat-v2 --interactive
@@ -172,7 +260,8 @@ python3 scripts/smoke_numpy_v2.py
 
 Os testes verificam alinhamento do alvo, papéis múltiplos, padding,
 gradientes ponderados por diferenças finitas, equivalência com CE padrão,
-UTF-8 incremental, checkpoints sem pickle e retomada. Não provam capacidade
+UTF-8 incremental, beam search, pontuação causal, massas de palavras sobre segmentações,
+checkpoints sem pickle e retomada. Não provam capacidade
 de linguagem geral.
 
 ### Experimento com o corpus pequeno de 102 conversas
