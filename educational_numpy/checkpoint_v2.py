@@ -1,0 +1,90 @@
+"""NPZ atômico de pesos + estado AdamW. Nenhum pickle."""
+import json
+import os
+from pathlib import Path
+import tempfile
+import numpy as np
+from config import ModelConfig
+from tokenizer_v4 import HybridTokenizerV4
+from prepare_dataset import sha256
+from .model import NumpyLLM
+
+def resolve(path):
+    p=Path(path)
+    if p.is_dir():
+        if (p/"best.npz").is_file():
+            return p/"best.npz"
+        if (p/"last.npz").is_file():
+            return p/"last.npz"
+        if (p/"weights.npz").is_file():
+            return p/"weights.npz"
+        raise FileNotFoundError(f"Nenhum modelo em {p}")
+    if not p.is_file():
+        raise FileNotFoundError(p)
+    return p
+
+def save(path,model,optimizer,metadata):
+    path=Path(path)
+    arrays={"__metadata__":np.frombuffer(json.dumps(metadata,allow_nan=False).encode("utf-8"),dtype=np.uint8)}
+    for i,(k,p) in enumerate(model.params.items()):
+        arrays["weight::"+k]=p.data
+        arrays["m::"+k]=optimizer.m[i]
+        arrays["v::"+k]=optimizer.v[i]
+    with tempfile.NamedTemporaryFile(dir=path.parent,suffix=".npz",delete=False) as f:
+        tmp=Path(f.name)
+        try:
+            np.savez_compressed(f,**arrays)
+            f.flush()
+            os.fsync(f.fileno())
+            f.close()
+            os.replace(tmp,path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+def _copy_weights(model, arrays,prefix="weight::"):
+    weights={k[len(prefix):] for k in arrays.files if k.startswith(prefix)}
+    if weights!=set(model.params):
+        raise ValueError("Nomes de parâmetros incompatíveis")
+    for name,p in model.params.items():
+        a=arrays[prefix+name]
+        if a.shape!=p.data.shape or not np.isfinite(a).all() or a.dtype!=p.data.dtype:
+            raise ValueError(f"Peso inválido: {name}")
+        p.data[:]=a
+
+def load_v2(path):
+    path=resolve(path)
+    with np.load(path,allow_pickle=False) as z:
+        meta=json.loads(z["__metadata__"].tobytes().decode("utf-8"))
+        if meta.get("version")!=2:
+            raise ValueError("Checkpoint NumPy V2 incompatível")
+        token_path=path.parent/"tokenizer_v4.json"
+        if sha256(token_path)!=meta["data"]["tokenizer_sha256"]:
+            raise ValueError("Tokenizador incompatível")
+        tok=HybridTokenizerV4().load(token_path)
+        cfg=ModelConfig(**meta["config"])
+        if cfg.vocab_size!=tok.vocab_size:
+            raise ValueError("Vocabulário incompatível")
+        model=NumpyLLM(cfg)
+        _copy_weights(model,z)
+    return model,tok,meta,path
+
+def restore_optimizer(path,model,opt,meta):
+    with np.load(path,allow_pickle=False) as z:
+        for i,(k,p) in enumerate(model.params.items()):
+            for tag,arr in (("m",opt.m),("v",opt.v)):
+                a=z[tag+"::"+k]
+                if a.shape!=p.data.shape or not np.isfinite(a).all():
+                    raise ValueError(f"Estado AdamW inválido: {k}")
+                arr[i]=a.copy()
+        opt.t=int(meta["step"])
+        if opt.t<0:
+            raise ValueError("Passo inválido")
+
+def load_model(path):
+    """Compatibilidade com diretórios/pesos V1 e checkpoints V2."""
+    path=resolve(path)
+    if path.name=="weights.npz":
+        from .inference import load
+        model,tok=load(path.parent)
+        return model,tok,{"version":1,"data":{"tokenizer_sha256":sha256(path.parent/"tokenizer_v4.json")}},path
+    return load_v2(path)

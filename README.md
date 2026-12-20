@@ -9,6 +9,26 @@ PyTorch: apenas NumPy. Veja [META.md](META.md) para as metas do projeto.
 > sintética serve para verificar o fluxo, não para gerar respostas úteis.
 > A V1 é um modelo base de continuação de texto; não é um chatbot alinhado.
 
+
+## Novo: Trainer NumPy V2 e chat.py
+
+Para conversas JSONL, recomendamos agora o treinador NumPy V2. Ele preserva o
+backend V1 e acrescenta conversas independentes, loss all/assistant/weighted,
+validação periódica, early stopping, checkpoints retomáveis e geração UTF-8 válida.
+
+```bash
+python3 -m educational_numpy.train_v2 --data tokens/chat-v1 \\
+    --output checkpoints/chat-v2 --steps 300 --loss-mode assistant \\
+    --context 64 --eval-every 50 --save-every 50 --patience 3
+python3 chat.py --model checkpoints/chat-v2 --chat "Que dia é hoje?"
+```
+
+O primeiro comando requer que o dataset tenha sido preparado (veja seção 5A).
+O segundo carrega automaticamente o melhor checkpoint V2; também aceita pesos V1.
+Consulte [docs/TRAINER_NUMPY_V2.md](docs/TRAINER_NUMPY_V2.md) para comandos
+completos, retomada, comparação de modos de loss e avaliação.
+Os comandos V1 abaixo continuam disponíveis para fins didáticos.
+
 ## 1. Estrutura dos arquivos
 
 ```text

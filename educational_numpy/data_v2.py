@@ -1,0 +1,153 @@
+"""Datasets binários V1, amostragem isolada de conversas ou janelas causais."""
+import json
+from pathlib import Path
+import numpy as np
+from prepare_dataset import sha256
+from tokenizer_v4 import HybridTokenizerV4
+
+PAD,BOS,EOS,USER,ASSISTANT,SYSTEM=256,257,258,259,260,261
+ROLES={USER,ASSISTANT,SYSTEM}
+
+def assistant_targets(sequence):
+    """Máscara no alvo, não na entrada: texto do assistente e EOS final."""
+    seq=np.asarray(sequence)
+    if len(seq)<4 or seq[0]!=BOS or seq[-1]!=EOS:
+        raise ValueError("Conversa sem BOS/EOS válidos")
+    mask=np.zeros(len(seq),dtype=bool)
+    role=None
+    expected=USER
+    for i,x in enumerate(seq[1:],1):
+        x=int(x)
+        if x in ROLES:
+            if x==SYSTEM and i==1:
+                role=x
+                continue
+            if x!=expected:
+                raise ValueError("Ordem inválida de papéis na conversa")
+            role=x
+            expected=ASSISTANT if x==USER else USER
+        elif x==EOS:
+            if i!=len(seq)-1 or role!=ASSISTANT:
+                raise ValueError("EOS fora do final da resposta")
+            mask[i]=True
+        elif x in (BOS,PAD):
+            raise ValueError("BOS/PAD inesperado dentro de conversa")
+        elif role is None:
+            raise ValueError("Conteúdo antes do primeiro papel")
+        else:
+            mask[i]=role==ASSISTANT
+    return mask[1:]
+
+def pad_conversations(sequences):
+    """Preenche à direita. A atenção causal não vê PAD futuro."""
+    if not sequences:
+        raise ValueError("Lote vazio")
+    width=max(len(s)-1 for s in sequences)
+    x=np.full((len(sequences),width),PAD,dtype=np.int64)
+    y=np.full_like(x,PAD)
+    valid=np.zeros_like(x,dtype=bool)
+    assistant=np.zeros_like(x,dtype=bool)
+    for i,seq in enumerate(sequences):
+        n=len(seq)-1
+        x[i,:n]=seq[:-1]
+        y[i,:n]=seq[1:]
+        valid[i,:n]=True
+        assistant[i,:n]=assistant_targets(seq)
+    return x,y,valid,assistant
+
+def loss_weights(valid, assistant, mode, user_weight):
+    if mode=="all":
+        return valid.astype(np.float32)
+    if mode=="assistant":
+        return (valid & assistant).astype(np.float32)
+    if mode=="weighted":
+        return np.where(valid,np.where(assistant,1.,user_weight),0.).astype(np.float32)
+    raise ValueError("Modo de loss inválido")
+
+class DataV2:
+    def __init__(self, directory, context, sampling="auto", long_conversations="error"):
+        self.root=Path(directory)
+        self.manifest=json.loads((self.root/"manifest.json").read_text(encoding="utf-8"))
+        m=self.manifest
+        if m.get("version")!=1 or m.get("dtype")!="<u4":
+            raise ValueError("Manifesto incompatível")
+        self.token_path=self.root/"tokenizer_v4.json"
+        if sha256(self.token_path)!=m["tokenizer_sha256"]:
+            raise ValueError("Tokenizador alterado")
+        self.tok=HybridTokenizerV4().load(self.token_path)
+        if self.tok.vocab_size!=m["vocab_size"]:
+            raise ValueError("Vocabulário incompatível")
+        chat=m.get("format")=="chat_role_ids_v1"
+        self.sampling=("conversation" if chat else "packed") if sampling=="auto" else sampling
+        if self.sampling not in ("conversation","packed"):
+            raise ValueError("Amostragem inválida")
+        if self.sampling=="conversation" and not chat:
+            raise ValueError("Conversas exigem prepare_chat_dataset.py")
+        self.context=context
+        self.arrays={}
+        self.spans={}
+        self.skipped={}
+        for name in ("train","val"):
+            path=self.root/f"{name}.bin"
+            count=int(m[name]["tokens"])
+            if count<2 or path.stat().st_size!=4*count or sha256(path)!=m[name]["sha256"]:
+                raise ValueError(f"Arquivo inválido/alterado: {path}")
+            a=np.memmap(path,dtype="<u4",mode="r",shape=(count,))
+            if int(a.max())>=self.tok.vocab_size:
+                raise ValueError(f"ID fora do vocabulário: {path}")
+            self.arrays[name]=a
+            self.skipped[name]=0
+            if self.sampling=="conversation":
+                # Indexa apenas offsets. Os tokens continuam no memmap.
+                starts=[]
+                block=1_000_000
+                for offset in range(0,len(a),block):
+                    starts.extend((np.flatnonzero(a[offset:offset+block]==BOS)+offset).tolist())
+                if not starts or starts[0]!=0 or len(starts)!=m[name]["documents"]:
+                    raise ValueError(f"Fronteiras de conversa inválidas em {name}")
+                ends=starts[1:]+[len(a)]
+                spans=[]
+                longest=0
+                for lo,hi in zip(starts,ends):
+                    assistant_targets(a[lo:hi])
+                    longest=max(longest,hi-lo-1)
+                    if hi-lo-1>context:
+                        self.skipped[name]+=1
+                    else:
+                        spans.append((lo,hi))
+                if self.skipped[name] and long_conversations=="error":
+                    raise ValueError(f"{name}: {self.skipped[name]} conversas excedem context={context}; "
+                                     f"use --context {longest} ou --long-conversations skip")
+                if not spans:
+                    raise ValueError(f"Nenhuma conversa utilizável em {name}")
+                self.spans[name]=np.asarray(spans,dtype=np.int64)
+    @property
+    def identity(self):
+        return {"tokenizer_sha256":self.manifest["tokenizer_sha256"],
+                **{s:self.manifest[s]["sha256"] for s in ("train","val")}}
+    def count(self,split):
+        if self.sampling=="conversation":
+            return len(self.spans[split])
+        return len(self.arrays[split])-min(self.context,len(self.arrays[split])-1)
+    def sequence(self,split,index):
+        lo,hi=self.spans[split][index]
+        return self.arrays[split][lo:hi].astype(np.int64)
+    def batch(self,split,indices):
+        if self.sampling=="conversation":
+            return pad_conversations([self.sequence(split,int(i)) for i in indices])
+        a=self.arrays[split]
+        width=min(self.context,len(a)-1)
+        d=a[np.asarray(indices)[:,None]+np.arange(width+1)[None,:]].astype(np.int64)
+        x,y=d[:,:-1],d[:,1:]
+        return x,y,np.ones_like(x,dtype=bool),np.zeros_like(x,dtype=bool)
+    def sample(self,split,batch_size,rng):
+        return self.batch(split,rng.integers(0,self.count(split),size=batch_size))
+    def validation_batches(self,batch_size,max_batches,seed):
+        n=self.count("val")
+        if max_batches:
+            count=min(n,max_batches*batch_size)
+            indices=np.random.default_rng(seed).choice(n,count,replace=False)
+        else:
+            indices=np.arange(n)
+        for i in range(0,len(indices),batch_size):
+            yield self.batch("val",indices[i:i+batch_size])
