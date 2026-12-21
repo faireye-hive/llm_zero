@@ -3,6 +3,74 @@
 Use **`chat.py --prompt`** para um modelo de pré-treino. `--chat` coloca tokens
 de usuário e assistente, que só fazem sentido depois de treino conversacional.
 
+## 0. Passo a passo: do `pre.txt` a um checkpoint de 5.000 passos
+
+Este caminho usa NumPy na CPU. Comece na raiz do repositório, com o ambiente
+Python já configurado (`python3 -m pip install -r requirements-numpy.txt` se
+faltar NumPy).
+
+**Se o treino já terminou:** pule direto para “Testar o checkpoint”.  
+**Se `tokens/pre-limpo-v1/manifest.json` já existe e foi criado com sucesso:**
+pule a preparação e rode só o treino.
+
+### Preparar o texto uma vez
+
+Use um arquivo UTF-8, uma frase ou documento por linha. Se ainda não tiver
+uma cópia limpa, rode:
+
+```bash
+python3 scripts/deduplicar_frases.py dataset/pre.txt --dry-run
+python3 scripts/deduplicar_frases.py dataset/pre.txt --output dataset/pre-limpo.txt
+```
+
+A simulação não grava; o segundo comando mantém a primeira ocorrência de cada
+frase repetida e não altera o original. Se você já tiver `dataset/pre-limpo.txt`,
+comece pelo comando abaixo. Se não quiser limpar, passe `dataset/pre.txt`:
+
+```bash
+python3 split_dataset.py dataset/pre-limpo.txt --output dataset/split-pre-novo --val-fraction 0.10 --seed 42 &&
+python3 tokenizer_v4.py train dataset/split-pre-novo/train.txt --vocab-size 1024 --min-freq 2 --max-words 5 --output dataset/split-pre-novo/tokenizer_v4.json &&
+python3 prepare_dataset.py --train dataset/split-pre-novo/train.txt --val dataset/split-pre-novo/val.txt --tokenizer dataset/split-pre-novo/tokenizer_v4.json --output tokens/pre-limpo-v1 --check-overlap
+```
+
+Cada etapa deve terminar antes da próxima. Se o split já existe e é o que
+você quer usar, não o recrie: siga para a primeira etapa que ainda falta. Se
+o erro disser que o tokenizer não existe, passe o arquivo que acabou de ser
+gerado. O tokenizer é treinado só em `train.txt`. Um tokenizer novo serve para
+treinar do zero, não para reutilizar os pesos de outro tokenizer.
+
+### Treinar do zero
+
+```bash
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/pre-limpo-v1 --output checkpoints/pre-limpo-v4 --steps 5000 --dim 48 --layers 2 --heads 4 --hidden-dim 96 --context 64 --batch-size 4 --grad-accum-steps 2 --lr 0.003 --min-lr 0.0003 --warmup-steps 100 --loss-mode all --mdl-mode none --packed-document-isolation --eval-every 500 --save-every 500
+```
+
+Ao final, `last.npz` é o checkpoint mais recente, e `best.npz` é o escolhido
+pela métrica de validação. Se o treino foi interrompido depois de salvar
+`last.npz`, repita o mesmo comando acrescentando `--resume`. Não use
+`--resume` em dados novos. Se mudar o texto, gere outra pasta de tokens:
+editar o TXT não altera os binários já criados.
+
+### Testar o checkpoint
+
+```bash
+python3 chat.py --model checkpoints/pre-limpo-v4/best.npz --prompt 'A padaria fica' --max-new-tokens 24
+python3 chat.py --model checkpoints/pre-limpo-v4/best.npz --eval-data tokens/pre-limpo-v1 --packed-eval once --packed-document-isolation --eval-batches 0 --examples 8 --max-new-tokens 24 --diagnose
+```
+
+No pré-treino, use `--prompt`: o modelo tenta continuar o texto, não responder
+como assistente. Compare `best.npz` e `last.npz` em vários prefixos que nenhum
+dos dois viu. Uma continuação diferente da referência pode estar certa.
+Julgue se as **duas primeiras palavras já fazem sentido** e se a frase segue
+coerente. A loss da validação é um sinal complementar, não uma nota de
+qualidade da frase.
+
+Para ensinar perguntas e respostas depois, prepare as conversas com o
+**mesmo tokenizer** de `tokens/pre-limpo-v1/tokenizer_v4.json` e inicialize um
+ajuste em outra pasta com `--init-from checkpoints/pre-limpo-v4/best.npz` e
+`--loss-mode assistant`. Só depois teste com `chat.py --chat` ou
+`--interactive`. Veja a seção [Dados de conversas em JSONL](../README.md#5a-dados-de-conversas-em-jsonl-perguntas-e-respostas).
+
 ## 1. Prepare uma divisão que preserve o texto
 
 Rode no diretório do repositório e use pastas de saída novas:
