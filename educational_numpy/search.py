@@ -6,10 +6,11 @@ sobre os tokens permitidos pelo UTF8Sampler.
 import codecs
 from dataclasses import dataclass
 import math
-import re
+import unicodedata
 
 import numpy as np
 
+from .autograd import no_grad
 from .sampling import UTF8Sampler
 
 
@@ -23,7 +24,8 @@ def _prompt(model, prompt):
 def _distribution(model, sampler, ids, pending):
     transitions = sampler.transitions(pending)
     candidates = np.array(sorted(transitions), dtype=np.int64)
-    logits = model.forward([ids[-model.cfg.context:]]).data[0, -1]
+    with no_grad():
+        logits = model.forward([ids[-model.cfg.context:]]).data[0, -1]
     scores = logits[candidates].astype(np.float64)
     if not np.isfinite(scores).all():
         raise FloatingPointError("Logits não finitos")
@@ -137,7 +139,25 @@ def beam_search(model, tok, prompt, max_new=64, width=5, length_penalty=0.):
     return [b for b in beams if not b.pending] or last_complete
 
 
-_WORD = re.compile(r"\w+", re.UNICODE)
+_WORD_JOINERS = frozenset("-\u2010\u2011'\u2019")
+
+
+def _word_base(char):
+    return char.isalnum() or char == "_"
+
+
+def _word_mark(char):
+    return unicodedata.category(char).startswith("M")
+
+
+def requires_word_separator(prompt):
+    """Can a generated letter continue the final word of this prompt?"""
+    end = len(prompt)
+    if end and prompt[-1] in _WORD_JOINERS:
+        end -= 1
+    while end and _word_mark(prompt[end - 1]):
+        end -= 1
+    return bool(end and _word_base(prompt[end - 1]))
 
 
 @dataclass(frozen=True)
@@ -169,19 +189,34 @@ def _first_word(text, ended, require_separator):
 
     Leading whitespace is allowed; initial punctuation or continuation of
     the prompt's last word is reported separately as no next word.
-    A word is complete only at a non-word character or EOS.
+    Combining marks and internal hyphens/apostrophes belong to the word.
+    A dangling connector needs one more character before it can be
+    classified as internal or as a delimiter.
     """
-    if require_separator and text and _WORD.match(text):
+    if require_separator and text and _word_base(text[0]):
         return True, None
     stripped = text.lstrip()
     if not stripped:
         return (ended, None)
-    match = _WORD.match(stripped)
-    if not match:
+    if not _word_base(stripped[0]):
         return True, None
-    if ended or match.end() < len(stripped):
-        return True, match.group()
-    return False, None
+    end = 1
+    while end < len(stripped):
+        char = stripped[end]
+        if _word_base(char) or _word_mark(char):
+            end += 1
+        elif char in _WORD_JOINERS:
+            if end + 1 < len(stripped) and _word_base(stripped[end + 1]):
+                end += 2
+            elif end + 1 == len(stripped) and not ended:
+                return False, None
+            else:
+                break
+        else:
+            break
+    if not ended and end == len(stripped):
+        return False, None
+    return True, unicodedata.normalize("NFC", stripped[:end])
 
 
 def predict_words(model, tok, prompt, width=32, max_tokens=8, require_separator=False):
@@ -189,7 +224,8 @@ def predict_words(model, tok, prompt, width=32, max_tokens=8, require_separator=
 
     All valid child tokens of retained paths are considered. Terminal
     events are accumulated before pruning active paths; disjoint paths
-    spelling the same word are summed. The result reports all unresolved
+    spelling the same word (including canonically equivalent Unicode forms)
+    are summed. The result reports all unresolved
     probability mass, so word estimates are lower bounds, not normalized
     percentages conditional on the words discovered.
     """

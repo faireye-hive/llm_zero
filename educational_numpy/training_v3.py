@@ -2,7 +2,8 @@
 import math
 import numpy as np
 
-from .data_v2 import pad_conversations, loss_weights
+from .autograd import no_grad
+from .data_v2 import BOS, EOS, pad_conversations, loss_weights
 from .loss_v2 import weighted_cross_entropy, token_nll
 from .sampling import generate_utf8
 from .search import beam_search
@@ -22,7 +23,8 @@ def corpus_totals(data, lengths):
         byte_count = sum(int(lengths[data.arrays["train"][lo+1:hi]].sum())
                          for lo, hi in data.spans["train"])
     else:
-        targets = len(data.arrays["train"]) - 1
+        n_bos = data.packed_documents["train"] if getattr(data, "packed_document_isolation", False) else 1
+        targets = len(data.arrays["train"]) - n_bos
         byte_count = sum(int(lengths[data.arrays["train"][i:i+1_000_000]].sum())
                          for i in range(1, len(data.arrays["train"]), 1_000_000))
     return {"canonical_targets": targets, "text_bytes": byte_count}
@@ -35,7 +37,10 @@ def regularize_batch(data, batch, regularizer, rng):
     x, y, valid, assistant = batch
     seqs = []
     for i in range(len(x)):
-        seq = [int(x[i, 0]), *map(int, y[i, valid[i]])]
+        # For packed rows, BOS targets can be masked but remain in the input.
+        # Dropping them before augmentation would silently rejoin documents.
+        targets = y[i, valid[i]] if data.sampling == "conversation" else y[i]
+        seq = [int(x[i, 0]), *map(int, targets)]
         if data.sampling == "conversation":
             seqs.append(regularizer.split(seq, rng, max_length=data.context+1))
         else:
@@ -46,14 +51,23 @@ def regularize_batch(data, batch, regularizer, rng):
         return pad_conversations(seqs)
     arr = np.asarray(seqs, dtype=np.int64)
     x, y = arr[:, :-1], arr[:, 1:]
-    return x, y, np.ones_like(y, dtype=bool), np.zeros_like(y, dtype=bool)
+    valid = y != BOS if getattr(data, "packed_document_isolation", False) else np.ones_like(y, dtype=bool)
+    return x, y, valid, np.zeros_like(y, dtype=bool)
 
 
-def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rngs=None):
+def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rngs=None,
+                         packed_eos_weight=1., *, packed_document_isolation=False):
     """Gradient of the combined weighted mean, even with unequal microbatches."""
     batches = list(microbatches)
     weighted = [loss_weights(valid, assistant, mode, user_weight)
                 for x, y, valid, assistant in batches]
+    if packed_eos_weight != 1.:
+        # Line-based corpora insert EOS at every nonblank line. A short line
+        # should still teach when to stop, just not outweigh its text.
+        if not 0. < packed_eos_weight <= 1. or mode != "all":
+            raise ValueError("Peso de EOS exige loss all e valor em (0, 1]")
+        for (_, y, _, _), w in zip(batches, weighted):
+            w[y == EOS] *= packed_eos_weight
     masses = [float(w.sum(dtype=np.float64)) for w in weighted]
     total = math.fsum(masses)
     if total <= 0:
@@ -64,10 +78,11 @@ def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rng
         raise ValueError("RNGs incompatíveis com microbatches")
     model.zero_grad()
     loss_sum = 0.
+    forward_options = {"packed_document_isolation": True} if packed_document_isolation else {}
     for (x, y, _, _), w, mass, rng in zip(batches, weighted, masses, rngs):
         if not mass:
             continue
-        loss = weighted_cross_entropy(model.forward(x, dropout=dropout, rng=rng), y, w)
+        loss = weighted_cross_entropy(model.forward(x, dropout=dropout, rng=rng, **forward_options), y, w)
         if not np.isfinite(loss.data):
             raise FloatingPointError("Loss não finita; último checkpoint preservado")
         loss_sum += float(loss.data)*mass
@@ -82,8 +97,11 @@ def evaluate_v3(model, data, batch_size, max_batches, seed, lengths=None):
     lengths = token_byte_lengths(data.tok) if lengths is None else lengths
     stats = {name: {"nll": 0., "count": 0, "correct": 0, "bytes": 0, "text_nll": 0.}
              for name in ("all", "assistant")}
+    forward_options = ({"packed_document_isolation": True}
+                       if getattr(data, "packed_document_isolation", False) else {})
     for x, y, valid, assistant in data.validation_batches(batch_size, max_batches, seed):
-        logits = model.forward(x).data
+        with no_grad():
+            logits = model.forward(x, **forward_options).data
         nll = token_nll(logits, y)
         hits = logits.argmax(axis=-1) == y
         sizes = lengths[y]

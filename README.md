@@ -10,6 +10,8 @@ PyTorch: apenas NumPy. Veja [META.md](META.md) para as metas do projeto.
 > A V1 é um modelo base de continuação de texto; não é um chatbot alinhado.
 
 
+Para melhorar a continuação de texto em português, veja o [guia de pré-treino e avaliação](docs/PRETREINO_CONTINUACAO.md).
+
 ## Novo: Trainer NumPy V2 e chat.py
 
 Para conversas JSONL, recomendamos agora o treinador NumPy V2. Ele preserva o

@@ -115,7 +115,8 @@ def main():
         best=float(val[metric])
         if not math.isfinite(best):
             raise FloatingPointError("Validação inicial inválida")
-        log(logs,{"event":"validation","step":0,**val,"best_val":best,"improved":True})
+        log(logs,{"event":"validation","step":0,**val,"best_val":best,"improved":True,
+                  "stale":stale,"report_only":False})
         persist(0,better=True)
     t0=time.perf_counter()
     seen=0
@@ -140,20 +141,22 @@ def main():
                       "targets_per_second":seen/max(1e-9,time.perf_counter()-t0)})
         better=False
         stop=False
-        if step%s["eval_every"]==0 or step==a.steps:
+        scheduled=step%s["eval_every"]==0
+        if scheduled or step==a.steps:
             val=evaluate(model,data,s["batch_size"],s["eval_batches"],s["seed"]+777)
             score=float(val[metric])
             if not math.isfinite(score):
                 raise FloatingPointError("Validação não finita")
-            better=score<best
-            if better:
-                best=score
-                stale=0
-            else:
-                stale+=1
-            stop=s["patience"]>0 and stale>=s["patience"]
+            # An extra report at the end of a run must not change resume.
+            if scheduled:
+                better=score<best
+                if better:
+                    best,stale=score,0
+                else:
+                    stale+=1
+                stop=s["patience"]>0 and stale>=s["patience"]
             log(logs,{"event":"validation","step":step,**val,"best_val":best,
-                      "improved":better,"stale":stale})
+                      "improved":better,"stale":stale,"report_only":not scheduled})
         archive=bool(a.keep_every and step%a.keep_every==0)
         if better or archive or stop or step%a.save_every==0 or step==a.steps:
             persist(step,better,archive)

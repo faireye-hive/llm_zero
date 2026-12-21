@@ -2,6 +2,8 @@
 import codecs
 import numpy as np
 
+from .autograd import no_grad
+
 class UTF8Sampler:
     def __init__(self,tok):
         self.tok=tok
@@ -25,18 +27,21 @@ class UTF8Sampler:
         return allowed
 
 def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
-                  on_step=None):
+                  on_step=None, on_finish=None):
     """Optional on_step receives (step, IDs, base_probs, sample_probs, chosen).
 
     Base probabilities use temperature 1 over all valid UTF-8 candidates.
     sample_probs are the actual distribution after temperature and top-k;
     None denotes deterministic greedy selection. EOS is reported too.
+    Optional on_finish(reason, discarded_utf8_tokens) never changes sampling.
     """
     if not prompt or len(prompt)>model.cfg.context:
         raise ValueError(f"Prompt deve ter de 1 a {model.cfg.context} tokens; encurte a pergunta")
     if max_new<0 or top_k<0 or temperature<0 or not np.isfinite(temperature):
         raise ValueError("Parâmetros de geração inválidos")
     if max_new==0:
+        if on_finish is not None:
+            on_finish("token_budget",0)
         return []
     rng=np.random.default_rng(seed)
     sampler=UTF8Sampler(tok)
@@ -44,8 +49,10 @@ def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
     result=[]
     pending=b""
     complete=0
+    reason="token_budget"
     for step in range(1,max_new+1):
-        logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
+        with no_grad():
+            logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
         transitions=sampler.transitions(pending)
         candidates=np.array(sorted(transitions),dtype=np.int64)
         scores=logits[candidates].astype(np.float64)
@@ -69,6 +76,7 @@ def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
             base_probs/=base_probs.sum()
             on_step(step,candidates,base_probs,sample_probs,nxt)
         if nxt==tok.SPECIAL["<EOS>"]:
+            reason="eos"
             break
         ids.append(nxt)
         result.append(nxt)
@@ -77,4 +85,6 @@ def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
             complete=len(result)
     # Se o limite interrompeu um caractere multi-byte, corta apenas o
     # sufixo incompleto. EOS nunca é aceito com bytes pendentes.
+    if on_finish is not None:
+        on_finish(reason,len(result)-complete)
     return result[:complete]

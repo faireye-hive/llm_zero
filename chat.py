@@ -6,8 +6,9 @@ import sys
 import numpy as np
 from educational_numpy.checkpoint_v2 import load_model
 from educational_numpy.sampling import generate_utf8
-from educational_numpy.search import beam_search, predict_words, score_path
+from educational_numpy.search import beam_search, predict_words, requires_word_separator, score_path
 from educational_numpy.data_v2 import DataV2
+from educational_numpy.completion_probes import heldout_completions
 from educational_numpy.training_v3 import evaluate_v3
 
 def make_prompt(tok,text,system=None):
@@ -56,6 +57,14 @@ def probability_reporter(tok,limit,stream=None):
         print("  * token escolhido",file=stream)
     return report
 
+def completion_diagnostic(tokens, reason, trimmed=0):
+    ngrams=[tuple(tokens[i:i+3]) for i in range(max(0,len(tokens)-2))]
+    repeats=len(ngrams)-len(set(ngrams))
+    print(f"Diagnóstico: parada={reason}; tokens gerados={len(tokens)}; "
+          f"trigramas de tokens repetidos={repeats}/{len(ngrams)}; "
+          f"tokens UTF-8 incompletos descartados={trimmed}",file=sys.stderr)
+
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",required=True,help="Pasta V1/V2/V3/V4 ou NPZ de pesos")
@@ -67,6 +76,7 @@ def main():
                       help="Compara textos/continuações; repita para vários candidatos")
     mode.add_argument("--eval-data",help="Pasta de tokens: avalia validação sem alterar pesos")
     p.add_argument("--system",help="Mensagem de sistema opcional; apenas se o modelo foi treinado para isso")
+    p.add_argument("--diagnose",action="store_true",help="Explica a parada e a repetição da geração em stderr, sem mudar a decodificação")
     p.add_argument("--max-new-tokens",type=int,default=64)
     p.add_argument("--temperature",type=float,default=0.)
     p.add_argument("--top-k",type=int,default=40)
@@ -86,13 +96,20 @@ def main():
     p.add_argument("--score-eos",action="store_true",help="Inclui a probabilidade de EOS no --score")
     p.add_argument("--eval-batches",type=int,default=32,help="0 avalia todas as janelas/conversas")
     p.add_argument("--batch-size",type=int,default=4)
-    p.add_argument("--examples",type=int,default=6,help="Exemplos de validação gerados")
+    p.add_argument("--examples",type=int,help="Exemplos qualitativos: no pré-treino compara prefixo e continuação real da validação (padrão: 0 para texto, 6 para conversa)")
+    p.add_argument("--packed-eval",choices=("once","windows"),help="Sobrescreve o protocolo da validação de texto; somente com --eval-data")
+    p.add_argument("--packed-document-isolation",action=argparse.BooleanOptionalAction,
+                   default=None,help="Sobrescreve o isolamento por documento na validação packed")
     a=p.parse_args()
-    if (min(a.max_new_tokens,a.top_k,a.temperature,a.eval_batches,a.examples,
+    if (min(a.max_new_tokens,a.top_k,a.temperature,a.eval_batches,a.examples or 0,
             a.show_probs,a.show_beams,a.predict_words,a.length_penalty)<0
             or min(a.batch_size,a.beam_width,a.word_beam_width,a.word_max_tokens)<1
             or not np.isfinite([a.temperature,a.length_penalty]).all()):
         p.error("Argumentos inválidos")
+    if (a.packed_eval or a.packed_document_isolation is not None) and not a.eval_data:
+        p.error("Opções de avaliação packed requerem --eval-data")
+    if a.diagnose and (a.score or a.predict_words):
+        p.error("--diagnose é para geração, não score ou previsão de palavras")
     use_beam=a.beam_width>1 or bool(a.show_beams) or a.length_penalty>0
     if a.predict_words and a.prompt is None and a.chat is None:
         p.error("--predict-words requer --prompt ou --chat")
@@ -108,8 +125,12 @@ def main():
     reporter=probability_reporter(tok,a.show_probs) if a.show_probs else None
     def generate(ids):
         if not use_beam:
-            return tok.decode(generate_utf8(model,tok,ids,a.max_new_tokens,
-                                           a.temperature,a.top_k,a.seed,on_step=reporter))
+            endings=[]
+            result=generate_utf8(model,tok,ids,a.max_new_tokens,a.temperature,a.top_k,a.seed,
+                                 on_step=reporter,on_finish=(lambda r,n:endings.append((r,n))) if a.diagnose else None)
+            if a.diagnose:
+                completion_diagnostic(result,*endings[0])
+            return tok.decode(result)
         beams=beam_search(model,tok,ids,a.max_new_tokens,a.beam_width,a.length_penalty)
         if not beams:
             raise ValueError("Nenhum caminho UTF-8 completo encontrado")
@@ -123,6 +144,10 @@ def main():
         best=beams[0]
         if reporter:
             score_path(model,tok,ids,best.ids,on_step=reporter)
+        if a.diagnose:
+            emitted=best.ids[:-1] if best.ended else best.ids
+            reason="eos" if best.ended else ("token_budget" if len(emitted)==a.max_new_tokens else "beam_utf8_fallback")
+            completion_diagnostic(emitted,reason)
         return tok.decode(best.ids)
     if a.score is not None:
         prefix=tok.encode(a.score_prefix or "",bos=True)
@@ -148,8 +173,7 @@ def main():
              else make_prompt(tok,a.chat,a.system))
         # A continuation directly concatenated to the prompt's last word
         # is not a new word. A trailing space or ASSISTANT allows either.
-        last=(a.prompt or "")[-1:]
-        require_separator=bool(last and (last.isalnum() or last=="_")) if a.prompt is not None else False
+        require_separator=requires_word_separator(a.prompt) if a.prompt is not None else False
         result=predict_words(model,tok,ids,a.word_beam_width,a.word_max_tokens,require_separator)
         ranked=sorted(result.words.items(),key=lambda item:(-item[1],item[0]))
         print("Próximas palavras | P encontrada (limite inferior)")
@@ -162,15 +186,22 @@ def main():
         print(f"Massa sem fim de palavra:    {100*result.unfinished_mass:.6f}% (limite de tokens)")
         print(f"Total resolvido:             {100*(result.word_mass+result.no_word_mass):.6f}%")
     elif a.eval_data:
+        settings=meta.get("settings",{})
+        isolation=(settings.get("packed_document_isolation",False)
+                   if a.packed_document_isolation is None else a.packed_document_isolation)
         data=DataV2(a.eval_data,model.cfg.context,
-                    sampling=meta.get("settings",{}).get("sampling","auto"),
-                    long_conversations=meta.get("settings",{}).get("long_conversations","error"))
+                    sampling=settings.get("sampling","auto"),
+                    long_conversations=settings.get("long_conversations","error"),
+                    packed_eval=a.packed_eval or settings.get("packed_eval","windows"),
+                    packed_document_isolation=isolation)
         if data.identity["tokenizer_sha256"]!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Dataset com tokenizer incompatível")
         scores=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)
+        scores["eval_protocol"]=data.packed_eval if data.sampling=="packed" else data.sampling
+        scores["packed_document_isolation"]=data.packed_document_isolation
         print(json.dumps(scores,ensure_ascii=False,indent=2))
         if data.sampling=="conversation":
-            for i in range(min(a.examples,data.count("val"))):
+            for i in range(min(6 if a.examples is None else a.examples,data.count("val"))):
                 seq=data.sequence("val",i).tolist()
                 pos=len(seq)-1-seq[::-1].index(tok.SPECIAL["<ASSISTANT>"])
                 prompt,target=seq[:pos+1],seq[pos+1:-1]
@@ -179,6 +210,18 @@ def main():
                 print("Contexto:",tok.decode(prompt,skip_special=False))
                 print("Esperado:",tok.decode(target))
                 print("Gerado:",answer)
+        elif a.examples and data.manifest.get("format")!="chat_role_ids_v1":
+            total=0
+            for prompt,target in heldout_completions(tok,data.arrays["val"],model.cfg.context,a.examples):
+                answer=generate(prompt)
+                total+=1
+                print("-"*50)
+                # repr makes leading spaces, line breaks and empty generations visible.
+                print("Prefixo:",repr(tok.decode(prompt)))
+                print("Referência:",repr(tok.decode(target)))
+                print("Continuação:",repr(answer))
+            if not total:
+                print("Nenhum documento de validação tem prefixo e continuação elegíveis.",file=sys.stderr)
     elif a.interactive:
         print(f"Modelo: {path} | digite sair para encerrar. Cada pergunta é independente.")
         while True:

@@ -9,3 +9,6 @@ dataset/*
 !dataset/README.md
 !dataset/demo.txt
 tokenizer_v4.json
+
+# Benchmarks podem conter os textos privados da validação.
+reports/

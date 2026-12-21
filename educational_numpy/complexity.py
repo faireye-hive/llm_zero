@@ -40,6 +40,10 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",required=True)
     p.add_argument("--eval-data")
+    p.add_argument("--packed-eval",choices=["once","windows"],
+                   help="Validação de texto; padrão: mesmo protocolo do checkpoint.")
+    p.add_argument("--packed-document-isolation",action=argparse.BooleanOptionalAction,default=None,
+                   help="Isola documentos na avaliação packed e no protocolo do export.")
     p.add_argument("--quant-step",type=float,default=.01)
     p.add_argument("--batch-size",type=int,default=4)
     p.add_argument("--eval-batches",type=int,default=64)
@@ -50,14 +54,24 @@ def main():
         p.error("Argumentos de avaliação inválidos")
     model,tok,meta,path=load_model(a.model)
     digest=meta["data"]["tokenizer_sha256"]
-    payload=weight_payload(model,digest,a.quant_step)
+    # Use the same protocol for in-process evaluation and subsequent use
+    # of the export. Old artifacts without settings keep legacy defaults.
+    settings=dict(meta.get("settings",{}))
+    if a.packed_eval is not None:
+        settings["packed_eval"]=a.packed_eval
+    if a.packed_document_isolation is not None:
+        settings["packed_document_isolation"]=a.packed_document_isolation
+    payload=weight_payload(model,digest,a.quant_step,evaluation_settings=settings)
     result=complexity_metrics(model,digest,a.quant_step,payload)
     result["source"]=str(path)
     if a.eval_data:
-        settings=meta.get("settings",{})
         data=DataV2(a.eval_data,model.cfg.context,
                     sampling=settings.get("sampling","auto"),
-                    long_conversations=settings.get("long_conversations","error"))
+                    long_conversations=settings.get("long_conversations","error"),
+                    packed_eval=settings.get("packed_eval","windows"),
+                    packed_document_isolation=settings.get("packed_document_isolation",False))
+        result["eval_protocol"]=data.packed_eval if data.sampling=="packed" else "conversation"
+        result["packed_document_isolation"]=data.packed_document_isolation
         if data.identity["tokenizer_sha256"]!=digest:
             raise ValueError("Dataset com tokenizer incompatível")
         result["float"]=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)

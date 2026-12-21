@@ -1,4 +1,5 @@
 from dataclasses import dataclass, asdict
+import math
 
 @dataclass(frozen=True)
 class ModelConfig:
@@ -18,7 +19,8 @@ class ModelConfig:
             raise ValueError("Dimensões positivas obrigatórias")
         if self.dim % self.heads or (self.dim // self.heads) % 2:
             raise ValueError("dim divisível por heads; head_dim deve ser par")
-        if self.rope_theta <= 1 or self.norm_eps <= 0:
+        if (not math.isfinite(self.rope_theta) or not math.isfinite(self.norm_eps)
+                or self.rope_theta <= 1 or self.norm_eps <= 0):
             raise ValueError("rope_theta/norm_eps inválidos")
 
     def to_dict(self):

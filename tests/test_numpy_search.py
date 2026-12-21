@@ -6,7 +6,9 @@ import numpy as np
 from config import ModelConfig
 from educational_numpy.autograd import Tensor
 from educational_numpy.sampling import generate_utf8
-from educational_numpy.search import beam_search, predict_words, score_path
+from educational_numpy.search import (
+    beam_search, predict_words, requires_word_separator, score_path,
+)
 from tokenizer_v4 import HybridTokenizerV4
 
 
@@ -114,6 +116,35 @@ class SearchTests(unittest.TestCase):
         result = predict_words(model, self.tok, [self.bos], 4, 3, True)
         self.assertAlmostEqual(result.no_word_mass, 1.)
         self.assertFalse(result.words)
+
+    def test_word_keeps_combining_marks_and_internal_connectors(self):
+        tok = self.tok
+        for text, word in [
+            (" café.", "café"), (" cafe\u0301.", "café"),
+            (" guarda-chuva.", "guarda-chuva"), (" guarda‑chuva.", "guarda‑chuva"),
+            (" d’água.", "d’água"), (" guarda-", "guarda"), (" guarda - chuva", "guarda"),
+        ]:
+            with self.subTest(text=text):
+                ids = tok.encode(text, eos=True)
+                model = Fake(tok, {tuple(ids[:i]): {nxt: 1.} for i, nxt in enumerate(ids)})
+                predicted = predict_words(model, tok, [self.bos], 1, 32, True)
+                self.assertEqual(predicted.words, {word: 1.})
+                self.assertEqual(tok.decode(generate_utf8(model, tok, [self.bos], 32)), text)
+
+    def test_canonical_forms_share_mass_and_prompt_combining_mark_needs_separator(self):
+        tok = self.tok
+        nfc, nfd = (text.encode() for text in (" café ", " cafe\u0301 "))
+        for piece in (nfc, nfd):
+            tok._add(piece, "word", 2)
+        model = Fake(tok, {(): {tok._reverse[nfc]: .4, tok._reverse[nfd]: .6}})
+        result = predict_words(model, tok, [self.bos], 2, 1, True)
+        self.assertEqual(list(result.words), ["café"])
+        self.assertAlmostEqual(result.words["café"], 1.)
+        self.assertTrue(requires_word_separator("cafe\u0301"))
+        self.assertTrue(requires_word_separator("guarda-"))
+        self.assertFalse(requires_word_separator("cafe\u0301 "))
+        self.assertFalse(requires_word_separator(" "))
+        self.assertFalse(requires_word_separator("-"))
 
     def test_invalid_parameters(self):
         model = Fake(self.tok, {})

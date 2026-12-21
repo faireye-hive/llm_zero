@@ -11,6 +11,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
+from pretrain_documents import read_documents
+
 WORD = re.compile(r"\w+", re.UNICODE)
 # A word followed by optional punctuation, between consecutive words.
 GAP = re.compile(r"[^\w\r\n]{0,8}\Z")
@@ -327,9 +329,7 @@ TESTS = ["Bom dia, programador!", "Olá!  😃\r\n",
          "<BOS><EOS>", "", "\x00"]
 
 def read_lines(filename):
-    # newline="" preserves CRLF and all other original text.
-    with open(filename, encoding="utf-8", newline="") as f:
-        yield from f
+    yield from read_documents(filename)
 
 def selftest():
     import tempfile
@@ -380,6 +380,7 @@ def main():
     p=sub.add_parser("train")
     p.add_argument("dataset")
     p.add_argument("--output", default="tokenizer_v4.json")
+    p.add_argument("--input-format", choices=("txt", "jsonl"), default="txt")
     p.add_argument("--vocab-size",type=int,default=8192)
     p.add_argument("--min-freq",type=int,default=2)
     p.add_argument("--max-words",type=int,default=5)
@@ -403,6 +404,7 @@ def main():
             p.add_argument("--limit",type=int,default=100)
         else:
             p.add_argument("dataset")
+            p.add_argument("--input-format", choices=("txt", "jsonl"), default="txt")
     sub.add_parser("selftest")
     sub.add_parser("demo")
     a=parser.parse_args()
@@ -417,7 +419,7 @@ def main():
         print("\nBenchmark treino:",tok.benchmark(DEMO))
     elif a.command=="train":
         t=time.perf_counter()
-        tok.train(read_lines(a.dataset),vocab_size=a.vocab_size,min_freq=a.min_freq,
+        tok.train(read_documents(a.dataset,a.input_format),vocab_size=a.vocab_size,min_freq=a.min_freq,
                   max_words=a.max_words,max_token_bytes=a.max_token_bytes,
                   max_subword_chars=a.max_subword_chars,
                   max_subword_source_words=a.max_subword_source_words,
@@ -434,6 +436,6 @@ def main():
             for i in sorted(tok.vocab)[256:256+max(0,a.limit)]:
                 print(i,tok.categories[i],repr(tok.vocab[i].decode("utf-8")))
         else:
-            print(json.dumps(tok.benchmark(read_lines(a.dataset)),indent=2))
+            print(json.dumps(tok.benchmark(read_documents(a.dataset, a.input_format)), indent=2))
 if __name__=="__main__":
     main()
