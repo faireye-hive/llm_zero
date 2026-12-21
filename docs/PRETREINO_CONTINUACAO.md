@@ -75,3 +75,72 @@ mede um subconjunto fixo. Compare apenas métricas do mesmo protocolo. Para
 comparar checkpoints antigos, reavalie todos sobre a mesma validação que não
 tenha sido vista por nenhum deles. Uma divisão nova **do mesmo arquivo** não
 prova que o checkpoint anterior nunca viu aquelas frases.
+
+## 4. Pré-treinar com parágrafos reais (JSONL)
+
+O TXT continua adequado para frases independentes. Para manter parágrafos
+inteiros, crie `dataset/paragrafos.jsonl`: uma linha JSON por documento ou
+trecho coerente. Um `\n` no campo `text` é uma quebra de linha **dentro**
+do mesmo documento, não o fim do exemplo.
+
+```jsonl
+{"source_id":"caderno-01","text":"De manhã, Júlia separou as sementes.\nDepois, marcou os canteiros com pequenas estacas."}
+{"source_id":"caderno-01","text":"À tarde, ela voltou com o regador. A terra já estava seca na superfície."}
+{"text":"No caminho de volta, o mecânico ouviu um ruído diferente. Ele parou para conferir o pneu dianteiro."}
+```
+
+O ID é opcional e não vira token. Use o mesmo `source_id` para trechos da mesma
+origem (por exemplo, o mesmo artigo). Se cada registro já é independente, omita
+a chave. Não reaproveite o mesmo ID para todos os textos só porque estão no
+mesmo arquivo. Separe as fontes antes de treinar o tokenizador, e não una
+frases aleatórias para fingir que são um parágrafo.
+
+```bash
+python split_dataset.py dataset/paragrafos.jsonl --input-format jsonl \
+  --output dataset/split-paragrafos --deduplicate
+
+# Para comparar com seu checkpoint existente: reutilize o tokenizer dele.
+python prepare_dataset.py --input-format jsonl \
+  --train dataset/split-paragrafos/train.jsonl --val dataset/split-paragrafos/val.jsonl \
+  --tokenizer checkpoints/continuacao-controle/tokenizer_v4.json --output tokens/paragrafos
+```
+
+Se a ideia é **começar do zero** sem reutilizar um checkpoint, use
+`python tokenizer_v4.py train dataset/split-paragrafos/train.jsonl --input-format jsonl --output dataset/split-paragrafos/tokenizer_v4.json --vocab-size 1024`
+e passe esse tokenizer à preparação. Não misture IDs de tokenizadores diferentes.
+
+O trainer recebe `--data tokens/paragrafos` normalmente. Para comparar uma
+continuação do checkpoint antigo com dois tipos de dados, rode o mesmo comando
+duas vezes: uma com `--data tokens/pretrain-completion-v1` e outra com
+`--data tokens/paragrafos`. Use duas pastas de saída novas, o mesmo
+`--init-from checkpoints/continuacao-controle/last.npz`, a mesma seed, as
+mesmas dimensões (herdadas do checkpoint), o mesmo contexto, batch e número
+de passos. `--init-from` reinicia o otimizador em ambos os lados; não é
+`--resume`. Se é importante manter a proporção entre frases e parágrafos,
+monte essa mistura no conjunto de entrada, mantendo cada exemplo coerente
+e mantendo a validação separada por origem.
+
+## 5. Comparar duas versões nos mesmos prefixos
+
+Use um conjunto de avaliação com textos inéditos para **ambos** os modelos.
+Uma divisão nova de textos que um dos modelos já viu não é uma avaliação
+independente. O ideal é não usar aqui as fontes que escolheram o
+`best.npz` de nenhum lado. Prepare um conjunto separado com o mesmo
+tokenizer; no exemplo abaixo, ele está em `tokens/teste-comum`.
+
+```bash
+mkdir -p reports
+python benchmark_completion.py --eval-data tokens/teste-comum \
+  --model checkpoints/continuacao-controle/best.npz \
+  --model checkpoints/continuacao-paragrafos/best.npz \
+  --examples 30 --seed 42 --max-new-tokens 32 \
+  --output reports/continuacao-ab.json
+```
+
+Cada prefixo entra pela mesma tokenização de `chat.py --prompt`. Compare
+os textos lado a lado. As saídas são rotuladas A/B; abra
+`reports/continuacao-ab.key.json` só depois de julgar os textos. Se a
+validação tiver menos de 30 prefixos distintos, o relatório usa os disponíveis. “EOS cedo”, repetição e limite de tokens são sinais
+mecânicos, não notas de gramática. Não marque uma resposta como errada só
+porque escolheu palavras diferentes da referência. O relatório contém
+trechos da validação e deve ficar no seu computador se o corpus for privado.
