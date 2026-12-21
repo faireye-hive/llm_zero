@@ -11,6 +11,8 @@ from prepare_dataset import sha256
 from .model import NumpyLLM
 
 FORMAT = "numpy-lattice-v1"
+_EVALUATION_SETTINGS = ("sampling", "long_conversations", "packed_eval",
+                        "packed_document_isolation")
 
 
 def quantize_matrix(values, step):
@@ -36,11 +38,13 @@ def _serialize(arrays):
     return out.getvalue()
 
 
-def weight_payload(model, tokenizer_sha256, step=None):
+def weight_payload(model, tokenizer_sha256, step=None, *, evaluation_settings=None):
     """Actual compressed bytes, including header/config, excluding tokenizer.
 
     Quantized matrices use the smallest signed integer dtype that fits; norm
     vectors retain their original float values. No optimizer state included.
+    Quantized exports may carry the source's evaluation protocol for parity
+    with the original checkpoint. Older exports have no explicit protocol.
     """
     if step is not None and (not math.isfinite(step) or step <= 0):
         raise ValueError("quant-step inválido")
@@ -49,6 +53,11 @@ def weight_payload(model, tokenizer_sha256, step=None):
     arrays = {}
     if step is not None:
         meta["quant_step"] = step
+        if evaluation_settings:
+            settings = {key: evaluation_settings[key] for key in _EVALUATION_SETTINGS
+                        if key in evaluation_settings}
+            if settings:
+                meta["settings"] = settings
     for name, p in model.params.items():
         if not np.isfinite(p.data).all():
             raise FloatingPointError("Peso não finito")

@@ -68,6 +68,14 @@ pontuação, repetição e se o modelo para cedo. `--diagnose` informa limite de
 tokens ou EOS, repetição de trigramas e bytes incompletos descartados. Não
 muda as escolhas da geração.
 
+O modo experimental `--packed-document-isolation` (V3/V4) corta a atenção
+entre documentos e exclui o alvo artificial EOS → BOS do treino e da
+validação. O EOS verdadeiro ainda é supervisionado; quebras de linha dentro
+do campo JSONL `text` não cortam o contexto. O padrão continua desativado.
+Não mude o modo ao retomar um checkpoint: compare duas novas execuções
+a partir dos mesmos pesos com `--init-from` (veja o
+[guia do teste de isolamento](TESTE_ISOLAMENTO.md)).
+
 Em novos treinos, a validação packed usa o protocolo `once` por padrão.
 Com `--eval-batches 0`, cada alvo é pontuado uma vez; uma parte da janela
 anterior fornece contexto sem entrar de novo na média. Um limite positivo

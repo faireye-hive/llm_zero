@@ -64,8 +64,25 @@ def loss_weights(valid, assistant, mode, user_weight):
         return np.where(valid,np.where(assistant,1.,user_weight),0.).astype(np.float32)
     raise ValueError("Modo de loss inválido")
 
+def packed_document_count(ids):
+    """Validate BOS/EOS pairs without allocating arrays the size of the corpus."""
+    ids=np.asarray(ids)
+    if ids.ndim!=1 or len(ids)<2 or ids[0]!=BOS or ids[-1]!=EOS:
+        raise ValueError("Pré-treino isolado exige BOS/EOS em todos os documentos")
+    count=1
+    block=1_000_000
+    for start in range(1,len(ids),block):
+        end=min(start+block,len(ids))
+        begins=ids[start:end]==BOS
+        if not np.array_equal(begins,ids[start-1:end-1]==EOS):
+            raise ValueError("Fronteira inválida no pré-treino: EOS deve ser seguido de BOS")
+        count+=int(begins.sum())
+    return count
+
+
 class DataV2:
-    def __init__(self, directory, context, sampling="auto", long_conversations="error", *, packed_eval="windows"):
+    def __init__(self, directory, context, sampling="auto", long_conversations="error", *,
+                 packed_eval="windows", packed_document_isolation=False):
         self.root=Path(directory)
         self.manifest=json.loads((self.root/"manifest.json").read_text(encoding="utf-8"))
         m=self.manifest
@@ -86,6 +103,10 @@ class DataV2:
         if packed_eval not in ("once","windows"):
             raise ValueError("packed_eval deve ser once ou windows")
         self.packed_eval=packed_eval
+        if packed_document_isolation and (self.sampling!="packed" or chat or context<1):
+            raise ValueError("--packed-document-isolation exige pré-treino packed de texto (TXT/JSONL)")
+        self.packed_document_isolation=packed_document_isolation
+        self.packed_documents={}
         self.context=context
         self.arrays={}
         self.spans={}
@@ -99,6 +120,8 @@ class DataV2:
             if int(a.max())>=self.tok.vocab_size:
                 raise ValueError(f"ID fora do vocabulário: {path}")
             self.arrays[name]=a
+            if self.packed_document_isolation:
+                self.packed_documents[name]=packed_document_count(a)
             self.skipped[name]=0
             if self.sampling=="conversation":
                 # Indexa apenas offsets. Os tokens continuam no memmap.
@@ -142,10 +165,36 @@ class DataV2:
         width=min(self.context,len(a)-1)
         d=a[np.asarray(indices)[:,None]+np.arange(width+1)[None,:]].astype(np.int64)
         x,y=d[:,:-1],d[:,1:]
-        return x,y,np.ones_like(x,dtype=bool),np.zeros_like(x,dtype=bool)
+        valid=(y!=BOS if getattr(self,"packed_document_isolation",False)
+               else np.ones_like(x,dtype=bool))
+        return x,y,valid,np.zeros_like(x,dtype=bool)
     def sample(self,split,batch_size,rng):
-        return self.batch(split,rng.integers(0,self.count(split),size=batch_size))
+        n=self.count(split)
+        indices=rng.integers(0,n,size=batch_size)
+        # A width-one window can consist solely of the synthetic EOS→BOS target.
+        # Sample uniformly from the remaining positions by rejecting only those starts.
+        if getattr(self,"packed_document_isolation",False) and self.context==1:
+            a=self.arrays[split]
+            rejected=a[indices+1]==BOS
+            while rejected.any():
+                indices[rejected]=rng.integers(0,n,size=int(rejected.sum()))
+                rejected=a[indices+1]==BOS
+        return self.batch(split,indices)
     def validation_batches(self,batch_size,max_batches,seed):
+        if not getattr(self,"packed_document_isolation",False):
+            yield from self._validation_batches(batch_size,max_batches,seed)
+            return
+        found=False
+        for x,y,valid,assistant in self._validation_batches(batch_size,max_batches,seed):
+            # A cap can select only artificial transitions, e.g. with context=1.
+            if valid.any():
+                found=True
+                yield x,y,valid,assistant
+        if not found:
+            # The validated stream starts with BOS→text/EOS, never EOS→BOS.
+            yield self.batch("val",[0])
+
+    def _validation_batches(self,batch_size,max_batches,seed):
         if self.sampling=="packed" and self.packed_eval=="once":
             # Index chunks by the targets they score. Context can overlap;
             # scored targets cannot. The short final chunk borrows left context.
@@ -165,8 +214,8 @@ class DataV2:
                 lo=np.where(ids==0,0,width+(ids-1)*stride)
                 hi=np.minimum(targets,width+ids*stride)
                 starts=hi-width
-                x,y,_,assistant=self.batch("val",starts)
-                valid=starts[:,None]+np.arange(width)[None,:]>=lo[:,None]
+                x,y,valid,assistant=self.batch("val",starts)
+                valid &= starts[:,None]+np.arange(width)[None,:]>=lo[:,None]
                 yield x,y,valid,assistant
             return
         n=self.count("val")

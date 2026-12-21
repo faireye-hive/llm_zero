@@ -42,8 +42,9 @@ class SampledModel:
         for p in self.params.values():
             p.grad = None
 
-    def forward(self, ids, dropout=0., rng=None):
-        return self.model.forward(ids, dropout=dropout, rng=rng, params=self.params)
+    def forward(self, ids, dropout=0., rng=None, *, packed_document_isolation=False):
+        return self.model.forward(ids, dropout=dropout, rng=rng, params=self.params,
+                                  packed_document_isolation=packed_document_isolation)
 
 
 class MDLObjective:

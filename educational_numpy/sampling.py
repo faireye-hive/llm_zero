@@ -2,6 +2,8 @@
 import codecs
 import numpy as np
 
+from .autograd import no_grad
+
 class UTF8Sampler:
     def __init__(self,tok):
         self.tok=tok
@@ -49,7 +51,8 @@ def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
     complete=0
     reason="token_budget"
     for step in range(1,max_new+1):
-        logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
+        with no_grad():
+            logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
         transitions=sampler.transitions(pending)
         candidates=np.array(sorted(transitions),dtype=np.int64)
         scores=logits[candidates].astype(np.float64)

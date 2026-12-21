@@ -6,7 +6,7 @@ import sys
 import numpy as np
 from educational_numpy.checkpoint_v2 import load_model
 from educational_numpy.sampling import generate_utf8
-from educational_numpy.search import beam_search, predict_words, score_path
+from educational_numpy.search import beam_search, predict_words, requires_word_separator, score_path
 from educational_numpy.data_v2 import DataV2
 from educational_numpy.completion_probes import heldout_completions
 from educational_numpy.training_v3 import evaluate_v3
@@ -98,14 +98,16 @@ def main():
     p.add_argument("--batch-size",type=int,default=4)
     p.add_argument("--examples",type=int,help="Exemplos qualitativos: no pré-treino compara prefixo e continuação real da validação (padrão: 0 para texto, 6 para conversa)")
     p.add_argument("--packed-eval",choices=("once","windows"),help="Sobrescreve o protocolo da validação de texto; somente com --eval-data")
+    p.add_argument("--packed-document-isolation",action=argparse.BooleanOptionalAction,
+                   default=None,help="Sobrescreve o isolamento por documento na validação packed")
     a=p.parse_args()
     if (min(a.max_new_tokens,a.top_k,a.temperature,a.eval_batches,a.examples or 0,
             a.show_probs,a.show_beams,a.predict_words,a.length_penalty)<0
             or min(a.batch_size,a.beam_width,a.word_beam_width,a.word_max_tokens)<1
             or not np.isfinite([a.temperature,a.length_penalty]).all()):
         p.error("Argumentos inválidos")
-    if a.packed_eval and not a.eval_data:
-        p.error("--packed-eval requer --eval-data")
+    if (a.packed_eval or a.packed_document_isolation is not None) and not a.eval_data:
+        p.error("Opções de avaliação packed requerem --eval-data")
     if a.diagnose and (a.score or a.predict_words):
         p.error("--diagnose é para geração, não score ou previsão de palavras")
     use_beam=a.beam_width>1 or bool(a.show_beams) or a.length_penalty>0
@@ -171,8 +173,7 @@ def main():
              else make_prompt(tok,a.chat,a.system))
         # A continuation directly concatenated to the prompt's last word
         # is not a new word. A trailing space or ASSISTANT allows either.
-        last=(a.prompt or "")[-1:]
-        require_separator=bool(last and (last.isalnum() or last=="_")) if a.prompt is not None else False
+        require_separator=requires_word_separator(a.prompt) if a.prompt is not None else False
         result=predict_words(model,tok,ids,a.word_beam_width,a.word_max_tokens,require_separator)
         ranked=sorted(result.words.items(),key=lambda item:(-item[1],item[0]))
         print("Próximas palavras | P encontrada (limite inferior)")
@@ -185,13 +186,19 @@ def main():
         print(f"Massa sem fim de palavra:    {100*result.unfinished_mass:.6f}% (limite de tokens)")
         print(f"Total resolvido:             {100*(result.word_mass+result.no_word_mass):.6f}%")
     elif a.eval_data:
+        settings=meta.get("settings",{})
+        isolation=(settings.get("packed_document_isolation",False)
+                   if a.packed_document_isolation is None else a.packed_document_isolation)
         data=DataV2(a.eval_data,model.cfg.context,
-                    sampling=meta.get("settings",{}).get("sampling","auto"),
-                    long_conversations=meta.get("settings",{}).get("long_conversations","error"),
-                    packed_eval=a.packed_eval or meta.get("settings",{}).get("packed_eval","windows"))
+                    sampling=settings.get("sampling","auto"),
+                    long_conversations=settings.get("long_conversations","error"),
+                    packed_eval=a.packed_eval or settings.get("packed_eval","windows"),
+                    packed_document_isolation=isolation)
         if data.identity["tokenizer_sha256"]!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Dataset com tokenizer incompatível")
         scores=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)
+        scores["eval_protocol"]=data.packed_eval if data.sampling=="packed" else data.sampling
+        scores["packed_document_isolation"]=data.packed_document_isolation
         print(json.dumps(scores,ensure_ascii=False,indent=2))
         if data.sampling=="conversation":
             for i in range(min(6 if a.examples is None else a.examples,data.count("val"))):

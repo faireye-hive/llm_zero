@@ -20,7 +20,8 @@ from .training_v3 import (accumulate_gradients, corpus_totals, evaluate_v3,
 
 DEFAULTS = {**V2_DEFAULTS, "grad_accum_steps": 1, "dropout": .1,
             "subword_dropout": 0., "generate_every": 500,
-            "sample_max_new_tokens": 32, "sample_beam_width": 1, "packed_eos_weight": 1., "packed_eval": "once"}
+            "sample_max_new_tokens": 32, "sample_beam_width": 1, "packed_eos_weight": 1.,
+            "packed_eval": "once", "packed_document_isolation": False}
 COUNTERS = {"targets": 0, "assistant_targets": 0, "weighted_targets": 0.,
             "bytes": 0, "microbatches": 0}
 
@@ -49,6 +50,8 @@ def parse_args(version=3):
     p.add_argument("--packed-eval", choices=["once","windows"],
                    help="Validação de texto: once não repete alvos; windows reproduz o protocolo antigo. "
                         "--eval-batches 0 avalia tudo; --resume mantém o protocolo salvo.")
+    p.add_argument("--packed-document-isolation", action=argparse.BooleanOptionalAction, default=None,
+                   help="Isola a atenção por documento e não pontua EOS→BOS (TXT/JSONL; padrão desativado)")
     p.add_argument("--long-conversations", choices=["error", "skip"])
     p.add_argument("--sample-prompt", action="append", help="Prompt de geração; repita para vários")
     p.add_argument("--save-every", type=int, default=100)
@@ -121,7 +124,8 @@ def main(version=3):
     arch = {k: getattr(a, k) if getattr(a, k) is not None else base_cfg[k] for k in ARCH}
     # Previously saved runs selected best_val with overlapping windows. Never
     # compare that score with evaluations under a different scoring protocol.
-    baseline = {"packed_eval":"windows", "packed_eos_weight":1., **old["settings"]} if old else defaults
+    baseline = ({"packed_eval":"windows", "packed_eos_weight":1., "packed_document_isolation":False,
+                 **old["settings"]} if old else defaults)
     s = {k: getattr(a, k) if getattr(a, k) is not None else baseline[k] for k in defaults}
     if (min(s["batch_size"], s["eval_every"], s["grad_accum_steps"], s["sample_beam_width"]) <= 0
             or min(s["eval_batches"], s["patience"], s["seed"], s["generate_every"], s["sample_max_new_tokens"]) < 0
@@ -132,7 +136,8 @@ def main(version=3):
             or not 0 <= s["subword_dropout"] <= 1
             or not 0. < s["packed_eos_weight"] <= 1.):
         raise ValueError("Configuração de treinamento inválida")
-    data = DataV2(a.data, arch["context"], s["sampling"], s["long_conversations"], packed_eval=s["packed_eval"])
+    data = DataV2(a.data, arch["context"], s["sampling"], s["long_conversations"],
+                  packed_eval=s["packed_eval"], packed_document_isolation=s["packed_document_isolation"])
     s["sampling"] = data.sampling
     if s["packed_eos_weight"] != 1. and data.sampling != "packed":
         raise ValueError("--packed-eos-weight é exclusivo do pré-treino packed")
@@ -202,7 +207,7 @@ def main(version=3):
         if archive:
             save(out/f"step-{step:08d}.npz", model, opt, meta, extras)
 
-    def validation(step):
+    def validation(step, *, report_only=False):
         nonlocal best, stale
         val = evaluate_v3(model, data, s["batch_size"], s["eval_batches"], s["seed"]+777, lengths)
         if mdl is not None:
@@ -214,16 +219,21 @@ def main(version=3):
         score = float(val[metric])
         if not math.isfinite(score):
             raise FloatingPointError("Validação não finita")
-        better = best is None or score < best
-        if better:
-            best, stale = score, 0
-        else:
-            stale += 1
+        better = stop = False
+        # Off-cadence end-of-session reports must not advance best/stale.
+        if not report_only:
+            better = best is None or score < best
+            if better:
+                best, stale = score, 0
+            else:
+                stale += 1
+            stop = s["patience"] > 0 and stale >= s["patience"]
         log(logs, {"event": "validation", "step": step, **val, "best_val": best,
-                   "improved": better, "stale": stale,
+                   "improved": better, "stale": stale, "report_only": report_only,
                    "eval_protocol": s["packed_eval"] if data.sampling=="packed" else "conversation",
+                   "packed_document_isolation": data.packed_document_isolation,
                    **progress(counters, totals)})
-        return better, s["patience"] > 0 and stale >= s["patience"]
+        return better, stop
 
     def samples(step):
         for example in generation_examples(model, data.tok, data.sampling, s["sample_prompts"],
@@ -255,7 +265,8 @@ def main(version=3):
             param_rng=np.random.default_rng(np.random.SeedSequence([s["seed"],step,0,3]))
             training_model=mdl.prepare(param_rng)
         loss, weighted = accumulate_gradients(training_model, batches, s["loss_mode"], s["user_weight"],
-                                              s["dropout"], dropout_rngs, s["packed_eos_weight"])
+                                              s["dropout"], dropout_rngs, s["packed_eos_weight"],
+                                              packed_document_isolation=data.packed_document_isolation)
         extra_log={}
         if mdl is not None:
             extra_log=mdl.add_penalty(step)
@@ -279,8 +290,9 @@ def main(version=3):
                        "weighted_targets": weighted, "lr": opt.lr, **extra_log, **progress(counters, totals),
                        "targets_per_second": session_targets/max(1e-9, time.perf_counter()-t0)})
         better = stop = False
-        if step%s["eval_every"] == 0 or step == a.steps:
-            better, stop = validation(step)
+        scheduled = step%s["eval_every"] == 0
+        if scheduled or step == a.steps:
+            better, stop = validation(step, report_only=not scheduled)
         archive = bool(a.keep_every and step%a.keep_every == 0)
         if better or archive or stop or step%a.save_every == 0 or step == a.steps:
             persist(step, better, archive)

@@ -75,8 +75,11 @@ custar caro). Valor positivo usa uma amostra sem reposição. Para conversa,
 escolhemos `best.npz` pela loss média **dos alvos assistant** na validação;
 no texto comum usamos `all_loss`.
 
-`--patience 3` encerra após três avaliações consecutivas sem melhora.
-0 desativa esse recurso. Accuracy é acerto de próximo token com a resposta
+`--patience 3` encerra após três avaliações programadas consecutivas sem
+melhora. 0 desativa esse recurso. Se a execução terminar fora de um múltiplo
+de `--eval-every`, a medição final sai no log com `report_only: true`, sem
+alterar a paciência nem a escolha de `best.npz`. Os pesos finais ficam em
+`last.npz`. Accuracy é acerto de próximo token com a resposta
 real fornecida como contexto (teacher forcing), não acerto da resposta
 gerada completa. Uma loss menor não garante uma resposta correta.
 

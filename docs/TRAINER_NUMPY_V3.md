@@ -64,9 +64,13 @@ de treino, use `--init-from` com outra pasta. Resume V3 restaura AdamW,
 configuração do scheduler, passo, LR anterior, best/stale e contadores.
 As sementes são derivadas do passo, microbatch e finalidade, de forma
 independente da avaliação/geração. As trajetórias de pesos foram verificadas
-em treino interrompido vs contínuo. Se a interrupção força uma validação
-extra, a seleção de best/early stopping pode mudar; o teste usa fronteiras
-de validação iguais. Early stopping pode encerrar antes de --steps.
+em treino interrompido vs contínuo. Ao terminar fora da cadência de
+`--eval-every`, a medição final (`report_only: true` no log) não altera
+`best.npz` nem a paciência; `last.npz` ainda é salvo. Se quiser que o passo
+final concorra a melhor checkpoint, use um `--eval-every` que o inclua desde
+o início. Early stopping pode encerrar antes de `--steps`. A retomada de um
+checkpoint antigo conserva o histórico salvo nele, inclusive se ele tiver
+registrado uma validação final extra.
 
 ## 3. Gradient Accumulation
 

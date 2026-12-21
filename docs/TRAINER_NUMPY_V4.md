@@ -129,6 +129,9 @@ Os tamanhos excluem o tokenizer compartilhado, estados do AdamW e parâmetros
 auxiliares de treino. Isso permite comparar artefatos de inferência.
 `best.npz` e early stopping continuam escolhidos pela **loss de validação
 não penalizada**, para não confundir compressão com qualidade linguística.
+Somente as validações programadas pelo `--eval-every` afetam essa decisão.
+Se o último passo ficar fora da cadência, a avaliação de fim de sessão é
+informativa (`report_only: true`); use `last.npz` para obter os pesos finais.
 
 ## 4. Comparar e exportar um modelo real
 

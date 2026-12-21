@@ -19,9 +19,12 @@ class AdamW:
         scale=min(1.,clip/max(norm,1e-12))
         self.t+=1
         for i,p in enumerate(self.params):
-            g=p.grad*scale
+            # Preserve optimizer precision from existing checkpoints. New
+            # float32 models keep float32 moments instead of widening them.
+            g=p.grad.astype(self.m[i].dtype,copy=False)*scale
+            vg=g.astype(self.v[i].dtype,copy=False)
             self.m[i]=self.b1*self.m[i]+(1-self.b1)*g
-            self.v[i]=self.b2*self.v[i]+(1-self.b2)*g*g
+            self.v[i]=self.b2*self.v[i]+(1-self.b2)*vg*vg
             m=self.m[i]/(1-self.b1**self.t)
             v=self.v[i]/(1-self.b2**self.t)
             if p.data.ndim>=2:

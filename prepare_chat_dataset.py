@@ -43,6 +43,8 @@ def conversations(source):
                         continue
                     if role != expected:
                         raise ValueError(f"esperado {expected}, recebido {role}")
+                    if role == "assistant" and not content.strip():
+                        raise ValueError("content de assistant não pode ser vazio ou apenas espaços")
                     expected = "assistant" if role == "user" else "user"
                 if msgs[-1]["role"] != "assistant":
                     raise ValueError("a conversa deve terminar com assistant")

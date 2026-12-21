@@ -40,6 +40,34 @@ def evaluate(model,data,context,batch_size,batches,device,precision,seed=12345):
         model.train(was_training)
     return sum(losses)/len(losses)
 
+def finish_optimizer_step(optimizer, scaler, parameters, clip_grad, mean, world, step):
+    """Return the gradient norm and, on recoverable AMP overflow, the new scale."""
+    scaler.unscale_(optimizer)
+    grad = torch.nn.utils.clip_grad_norm_(parameters, clip_grad)
+    flags = torch.stack((torch.isfinite(mean), torch.isfinite(grad))).to(torch.int32)
+    if world > 1:
+        dist.all_reduce(flags, op=dist.ReduceOp.MIN)
+    finite_loss, finite_grad = flags.tolist()
+    if not finite_loss or (not finite_grad and not scaler.is_enabled()):
+        raise FloatingPointError(f"Loss/grad não finito no passo {step}. Último checkpoint preservado; tente FP32/LR menor.")
+    if not finite_grad:
+        # Do not let an unaffected rank update its parameters. An explicit scale
+        # update also clears the scaler's per-optimizer state on every rank.
+        state = scaler.state_dict()
+        new_scale = state["scale"] * state["backoff_factor"]
+        if not math.isfinite(new_scale) or new_scale < torch.finfo(torch.float32).tiny:
+            raise FloatingPointError(f"Escala FP16 esgotada no passo {step}. Use FP32 ou reduza o LR.")
+        scaler.update(new_scale=new_scale)
+        state["scale"] = new_scale
+        # Explicit GradScaler.update(new_scale=...) does not reset this counter.
+        state["_growth_tracker"] = 0
+        scaler.load_state_dict(state)
+        return grad, new_scale
+    scaler.step(optimizer)
+    scaler.update()
+    return grad, None
+
+
 def log_record(path,record):
     with open(path,"a",encoding="utf-8") as f:
         f.write(json.dumps(record,allow_nan=False)+"\n")
@@ -159,24 +187,20 @@ def main():
                         scaled=loss/a.grad_accum
                     mean+=loss.detach().float()/a.grad_accum
                     scaler.scale(scaled).backward()
-            scaler.unscale_(optimizer)
-            grad=torch.nn.utils.clip_grad_norm_(raw.parameters(),a.clip_grad)
-            finite=torch.isfinite(mean)&torch.isfinite(grad)
-            # Todos os ranks falham juntos em caso de loss/grad não finito.
-            flag=finite.to(torch.int32)
-            if world>1:
-                dist.all_reduce(flag,op=dist.ReduceOp.MIN)
-            if not flag.item():
-                raise FloatingPointError(f"Loss/grad não finito no passo {step}. Último checkpoint preservado; tente FP32/LR menor.")
-            scaler.step(optimizer)
-            scaler.update()
+            grad, new_scale = finish_optimizer_step(optimizer, scaler, raw.parameters(),
+                                                    a.clip_grad, mean, world, step)
+            if chief and new_scale is not None:
+                log_record(out/"metrics.jsonl", {"event": "amp_overflow", "step": step,
+                                                "optimizer_step_skipped": True, "new_scale": new_scale})
             should_log=step%a.log_every==0 or step==start+1 or step==a.steps
             if should_log:
                 if world>1:
                     dist.all_reduce(mean)
                     mean/=world
                 if chief:
-                    msg={"event":"train","step":step,"loss":mean.item(),"lr":lr,"grad_norm":grad.item(),
+                    msg={"event":"train","step":step,"loss":mean.item(),"lr":lr,
+                         "grad_norm":grad.item() if new_scale is None else None,
+                         "optimizer_step_skipped":new_scale is not None,
                          "tokens_seen":step*a.batch_size*a.grad_accum*cfg.context*world,
                          "tokens_per_second":(step-start)*a.batch_size*a.grad_accum*cfg.context*world/max(1e-9,time.perf_counter()-t0)}
                     if device.type=="cuda":

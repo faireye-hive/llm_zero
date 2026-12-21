@@ -151,6 +151,9 @@ def main():
         identity = meta["data"]
         if identity["tokenizer_sha256"] != data.identity["tokenizer_sha256"]:
             p.error("Datasets e modelos devem usar exatamente o mesmo tokenizer")
+        if identity.get("train") == data.identity["val"]:
+            p.error("A validação é idêntica ao binário de treino de um dos modelos; "
+                    "use textos inéditos para ambos")
         results = []
         for case in cases:
             result = generate_case(model, tok, case["prompt"], a.max_new_tokens, a.early_eos_tokens, a.seed)

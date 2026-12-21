@@ -404,6 +404,7 @@ def main():
             p.add_argument("--limit",type=int,default=100)
         else:
             p.add_argument("dataset")
+            p.add_argument("--input-format", choices=("txt", "jsonl"), default="txt")
     sub.add_parser("selftest")
     sub.add_parser("demo")
     a=parser.parse_args()
@@ -435,6 +436,6 @@ def main():
             for i in sorted(tok.vocab)[256:256+max(0,a.limit)]:
                 print(i,tok.categories[i],repr(tok.vocab[i].decode("utf-8")))
         else:
-            print(json.dumps(tok.benchmark(read_lines(a.dataset)),indent=2))
+            print(json.dumps(tok.benchmark(read_documents(a.dataset, a.input_format)), indent=2))
 if __name__=="__main__":
     main()

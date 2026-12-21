@@ -96,6 +96,35 @@ class CompletionBenchmarkTests(unittest.TestCase):
                 self.assertEqual(case["models"]["A"], case["models"]["B"])
             self.assertNotIn("exclusiva", output.read_text(encoding="utf-8"))
 
+    def test_rejects_validation_binary_equal_to_training_binary(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            tok = HybridTokenizerV4()
+            tok_path = root / "tokenizer_v4.json"
+            tok.save(tok_path)
+            train, val = root / "train.txt", root / "val.txt"
+            train.write_text("Amostra exclusiva de treino.\n", encoding="utf-8")
+            val.write_text("Amostra exclusiva de validação.\n", encoding="utf-8")
+            prepare(train, val, tok_path, root / "data")
+            # These files are individually legitimate; the comparison leaks
+            # because its validation is the source checkpoint's train split.
+            prepare(val, train, tok_path, root / "swapped")
+            cfg = ModelConfig(tok.vocab_size, dim=8, layers=1, heads=2, hidden_dim=16, context=32)
+            model = NumpyLLM(cfg)
+            checkpoint = root / "source.npz"
+            save(checkpoint, model, AdamW(list(model.parameters())), {
+                "version": 4, "step": 1, "config": cfg.to_dict(),
+                "data": DataV2(root / "data", 32).identity,
+            })
+            output = root / "report.json"
+            run = subprocess.run([sys.executable, "benchmark_completion.py", "--model",
+                                  str(checkpoint), "--eval-data", str(root / "swapped"),
+                                  "--output", str(output)], text=True, capture_output=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertIn("idêntica ao binário de treino", run.stderr)
+            self.assertFalse(output.exists())
+            self.assertFalse(output.with_suffix(".key.json").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
