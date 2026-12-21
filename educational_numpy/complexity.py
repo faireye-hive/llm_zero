@@ -40,6 +40,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--model",required=True)
     p.add_argument("--eval-data")
+    p.add_argument("--packed-eval",choices=["once","windows"],
+                   help="Validação de texto; padrão: mesmo protocolo do checkpoint.")
     p.add_argument("--quant-step",type=float,default=.01)
     p.add_argument("--batch-size",type=int,default=4)
     p.add_argument("--eval-batches",type=int,default=64)
@@ -57,7 +59,9 @@ def main():
         settings=meta.get("settings",{})
         data=DataV2(a.eval_data,model.cfg.context,
                     sampling=settings.get("sampling","auto"),
-                    long_conversations=settings.get("long_conversations","error"))
+                    long_conversations=settings.get("long_conversations","error"),
+                    packed_eval=a.packed_eval or settings.get("packed_eval","windows"))
+        result["eval_protocol"]=data.packed_eval if data.sampling=="packed" else "conversation"
         if data.identity["tokenizer_sha256"]!=digest:
             raise ValueError("Dataset com tokenizer incompatível")
         result["float"]=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)

@@ -65,7 +65,7 @@ def loss_weights(valid, assistant, mode, user_weight):
     raise ValueError("Modo de loss inválido")
 
 class DataV2:
-    def __init__(self, directory, context, sampling="auto", long_conversations="error"):
+    def __init__(self, directory, context, sampling="auto", long_conversations="error", *, packed_eval="windows"):
         self.root=Path(directory)
         self.manifest=json.loads((self.root/"manifest.json").read_text(encoding="utf-8"))
         m=self.manifest
@@ -83,6 +83,9 @@ class DataV2:
             raise ValueError("Amostragem inválida")
         if self.sampling=="conversation" and not chat:
             raise ValueError("Conversas exigem prepare_chat_dataset.py")
+        if packed_eval not in ("once","windows"):
+            raise ValueError("packed_eval deve ser once ou windows")
+        self.packed_eval=packed_eval
         self.context=context
         self.arrays={}
         self.spans={}
@@ -143,6 +146,29 @@ class DataV2:
     def sample(self,split,batch_size,rng):
         return self.batch(split,rng.integers(0,self.count(split),size=batch_size))
     def validation_batches(self,batch_size,max_batches,seed):
+        if self.sampling=="packed" and self.packed_eval=="once":
+            # Index chunks by the targets they score. Context can overlap;
+            # scored targets cannot. The short final chunk borrows left context.
+            targets=len(self.arrays["val"])-1
+            width=min(self.context,targets)
+            stride=max(1,width//2)
+            n=1+(targets-width+stride-1)//stride
+            # No corpus-sized index allocation on an uncapped traversal.
+            budget=max_batches*batch_size
+            selected=(np.random.default_rng(seed).choice(n,budget,replace=False)
+                      if max_batches and budget<n else None)
+            count=n if selected is None else len(selected)
+            for i in range(0,count,batch_size):
+                ids=(np.arange(i,min(i+batch_size,count),dtype=np.int64)
+                     if selected is None else selected[i:i+batch_size])
+                # lo,hi are zero-based offsets in the target sequence a[1:].
+                lo=np.where(ids==0,0,width+(ids-1)*stride)
+                hi=np.minimum(targets,width+ids*stride)
+                starts=hi-width
+                x,y,_,assistant=self.batch("val",starts)
+                valid=starts[:,None]+np.arange(width)[None,:]>=lo[:,None]
+                yield x,y,valid,assistant
+            return
         n=self.count("val")
         if max_batches:
             count=min(n,max_batches*batch_size)

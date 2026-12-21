@@ -20,7 +20,7 @@ from .training_v3 import (accumulate_gradients, corpus_totals, evaluate_v3,
 
 DEFAULTS = {**V2_DEFAULTS, "grad_accum_steps": 1, "dropout": .1,
             "subword_dropout": 0., "generate_every": 500,
-            "sample_max_new_tokens": 32, "sample_beam_width": 1}
+            "sample_max_new_tokens": 32, "sample_beam_width": 1, "packed_eos_weight": 1., "packed_eval": "once"}
 COUNTERS = {"targets": 0, "assistant_targets": 0, "weighted_targets": 0.,
             "bytes": 0, "microbatches": 0}
 
@@ -43,7 +43,12 @@ def parse_args(version=3):
     p.add_argument("--schedule-steps", type=int, help="Horizonte fixo do scheduler, padrão: --steps inicial")
     p.add_argument("--min-lr", type=float, help="LR final absoluto (padrão: 10%% do pico)")
     p.add_argument("--loss-mode", choices=["all", "assistant", "weighted"])
+    p.add_argument("--packed-eos-weight", type=float,
+                   help="Peso do marcador de fim de linha no pré-treino packed (0 < peso <= 1; padrão 1)")
     p.add_argument("--sampling", choices=["auto", "conversation", "packed"])
+    p.add_argument("--packed-eval", choices=["once","windows"],
+                   help="Validação de texto: once não repete alvos; windows reproduz o protocolo antigo. "
+                        "--eval-batches 0 avalia tudo; --resume mantém o protocolo salvo.")
     p.add_argument("--long-conversations", choices=["error", "skip"])
     p.add_argument("--sample-prompt", action="append", help="Prompt de geração; repita para vários")
     p.add_argument("--save-every", type=int, default=100)
@@ -114,7 +119,9 @@ def main(version=3):
         base_cfg=reference.cfg.to_dict()
         del reference
     arch = {k: getattr(a, k) if getattr(a, k) is not None else base_cfg[k] for k in ARCH}
-    baseline = old["settings"] if old else defaults
+    # Previously saved runs selected best_val with overlapping windows. Never
+    # compare that score with evaluations under a different scoring protocol.
+    baseline = {"packed_eval":"windows", "packed_eos_weight":1., **old["settings"]} if old else defaults
     s = {k: getattr(a, k) if getattr(a, k) is not None else baseline[k] for k in defaults}
     if (min(s["batch_size"], s["eval_every"], s["grad_accum_steps"], s["sample_beam_width"]) <= 0
             or min(s["eval_batches"], s["patience"], s["seed"], s["generate_every"], s["sample_max_new_tokens"]) < 0
@@ -122,10 +129,13 @@ def main(version=3):
                                                     "user_weight", "dropout", "subword_dropout"))
             or min(s["lr"], s["clip_grad"]) <= 0 or s["weight_decay"] < 0
             or not 0 <= s["user_weight"] <= 1 or not 0 <= s["dropout"] < 1
-            or not 0 <= s["subword_dropout"] <= 1):
+            or not 0 <= s["subword_dropout"] <= 1
+            or not 0. < s["packed_eos_weight"] <= 1.):
         raise ValueError("Configuração de treinamento inválida")
-    data = DataV2(a.data, arch["context"], s["sampling"], s["long_conversations"])
+    data = DataV2(a.data, arch["context"], s["sampling"], s["long_conversations"], packed_eval=s["packed_eval"])
     s["sampling"] = data.sampling
+    if s["packed_eos_weight"] != 1. and data.sampling != "packed":
+        raise ValueError("--packed-eos-weight é exclusivo do pré-treino packed")
     if data.sampling != "conversation" and s["loss_mode"] != "all":
         raise ValueError("assistant/weighted exigem conversas isoladas")
     default_prompts = (["Quem é você?", "O que faz free -h?", "Como aprender Python?"]
@@ -155,7 +165,7 @@ def main(version=3):
         "version": initial["version"], "step": initial.get("step"), "path": str(path)}
     metric = "assistant_loss" if data.sampling == "conversation" else "all_loss"
     if old:
-        if old["settings"] != s or old["data"] != data.identity or old["corpus_totals"] != totals:
+        if baseline != s or old["data"] != data.identity or old["corpus_totals"] != totals:
             raise ValueError("Resume incompatível: configuração/dataset alterado. Use --init-from.")
         restore_optimizer(path, model, opt, old, extras)
         start, best, stale = old["step"], old["best_val"], old["stale"]
@@ -210,7 +220,9 @@ def main(version=3):
         else:
             stale += 1
         log(logs, {"event": "validation", "step": step, **val, "best_val": best,
-                   "improved": better, "stale": stale, **progress(counters, totals)})
+                   "improved": better, "stale": stale,
+                   "eval_protocol": s["packed_eval"] if data.sampling=="packed" else "conversation",
+                   **progress(counters, totals)})
         return better, s["patience"] > 0 and stale >= s["patience"]
 
     def samples(step):
@@ -243,7 +255,7 @@ def main(version=3):
             param_rng=np.random.default_rng(np.random.SeedSequence([s["seed"],step,0,3]))
             training_model=mdl.prepare(param_rng)
         loss, weighted = accumulate_gradients(training_model, batches, s["loss_mode"], s["user_weight"],
-                                              s["dropout"], dropout_rngs)
+                                              s["dropout"], dropout_rngs, s["packed_eos_weight"])
         extra_log={}
         if mdl is not None:
             extra_log=mdl.add_penalty(step)

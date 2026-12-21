@@ -2,7 +2,7 @@
 import math
 import numpy as np
 
-from .data_v2 import pad_conversations, loss_weights
+from .data_v2 import EOS, pad_conversations, loss_weights
 from .loss_v2 import weighted_cross_entropy, token_nll
 from .sampling import generate_utf8
 from .search import beam_search
@@ -49,11 +49,19 @@ def regularize_batch(data, batch, regularizer, rng):
     return x, y, np.ones_like(y, dtype=bool), np.zeros_like(y, dtype=bool)
 
 
-def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rngs=None):
+def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rngs=None,
+                         packed_eos_weight=1.):
     """Gradient of the combined weighted mean, even with unequal microbatches."""
     batches = list(microbatches)
     weighted = [loss_weights(valid, assistant, mode, user_weight)
                 for x, y, valid, assistant in batches]
+    if packed_eos_weight != 1.:
+        # Line-based corpora insert EOS at every nonblank line. A short line
+        # should still teach when to stop, just not outweigh its text.
+        if not 0. < packed_eos_weight <= 1. or mode != "all":
+            raise ValueError("Peso de EOS exige loss all e valor em (0, 1]")
+        for (_, y, _, _), w in zip(batches, weighted):
+            w[y == EOS] *= packed_eos_weight
     masses = [float(w.sum(dtype=np.float64)) for w in weighted]
     total = math.fsum(masses)
     if total <= 0:
