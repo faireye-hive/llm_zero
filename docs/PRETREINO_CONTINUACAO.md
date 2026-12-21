@@ -65,11 +65,41 @@ Julgue se as **duas primeiras palavras já fazem sentido** e se a frase segue
 coerente. A loss da validação é um sinal complementar, não uma nota de
 qualidade da frase.
 
-Para ensinar perguntas e respostas depois, prepare as conversas com o
-**mesmo tokenizer** de `tokens/pre-limpo-v1/tokenizer_v4.json` e inicialize um
-ajuste em outra pasta com `--init-from checkpoints/pre-limpo-v4/best.npz` e
-`--loss-mode assistant`. Só depois teste com `chat.py --chat` ou
-`--interactive`. Veja a seção [Dados de conversas em JSONL](../README.md#5a-dados-de-conversas-em-jsonl-perguntas-e-respostas).
+### Ajustar o checkpoint para responder perguntas
+
+Este passo é separado do pré-treino. Salve as conversas em
+`dataset/conversas.jsonl`, com um objeto JSON por linha:
+
+```jsonl
+{"messages":[{"role":"user","content":"O que é uma lista?"},{"role":"assistant","content":"É uma coleção ordenada de elementos."}]}
+```
+
+Use o tokenizer já salvo pelo pré-treino. As pastas abaixo são novas;
+não misture checkpoints ou tokens de execuções diferentes.
+
+```bash
+python3 prepare_chat_dataset.py dataset/conversas.jsonl --existing-tokenizer tokens/pre-limpo-v1/tokenizer_v4.json --output tokens/conversas-pre-limpo-v1 &&
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/conversas-pre-limpo-v1 --init-from checkpoints/pre-limpo-v4/best.npz --output checkpoints/conversas-pre-limpo-v1 --loss-mode assistant --steps 300 --lr 0.0005 --eval-every 50 --save-every 50 --long-conversations skip
+```
+
+`--init-from` importa os pesos e começa com um otimizador novo, sem alterar
+o checkpoint original. `--loss-mode assistant` calcula o erro nos tokens das
+respostas; as perguntas continuam no contexto. Com `--long-conversations skip`,
+conversas longas demais para a janela do checkpoint são descartadas.
+Confira os totais do treino: se muitas foram puladas, encurte os exemplos.
+
+Depois que o ajuste terminar, faça uma pergunta isolada ou abra o modo
+interativo pelo terminal:
+
+```bash
+python3 chat.py --model checkpoints/conversas-pre-limpo-v1/best.npz --chat 'O que é uma lista?'
+python3 chat.py --model checkpoints/conversas-pre-limpo-v1/best.npz --interactive
+```
+
+O modo interativo recebe perguntas independentes, sem memória entre elas.
+Teste uma pergunta que o modelo viu no treino e outra com a mesma ideia,
+escrita de um jeito novo. Acertar só a primeira pode ser memorização.
+Consulte também [Dados de conversas em JSONL](../README.md#5a-dados-de-conversas-em-jsonl-perguntas-e-respostas).
 
 ## 1. Prepare uma divisão que preserve o texto
 
