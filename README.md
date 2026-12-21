@@ -161,18 +161,52 @@ Uma linha não vazia representa um documento; se seu dataset real tem outra
 estrutura, converta antes. Remova lixo, duplicatas aproximadas, dados
 sensíveis e documentos indevidos. Use variedade de textos em PT-BR.
 
-Primeiro, divida o corpus para que o vocabulário **não veja a validação**:
+### Conferir palavras raras e remover duplicatas
+
+Os dois utilitários só precisam de Python 3 e aceitam TXT (uma frase por
+linha) ou JSONL (campo `text`).
+
+```bash
+# Consulte a frequência no treino já separado. Mostra 1, 2, 3 e 4 por padrão.
+python scripts/contar_palavras.py dataset/split-v1/train.txt --examples 2 | less
+# Exporte todas as palavras dessas faixas, sem copiar frases para a planilha.
+python scripts/contar_palavras.py dataset/split-v1/train.txt --summary-only --examples 0 --tsv raras.tsv
+```
+
+O contador preserva acentos e soma maiúsculas e minúsculas. Mostra tanto o
+número de ocorrências como o de linhas distintas; três repetições numa única
+linha não são três contextos diferentes.
+
+Para limpar frases repetidas antes de dividir um TXT, simule primeiro:
+
+```bash
+python scripts/deduplicar_frases.py pre.txt --dry-run
+python scripts/deduplicar_frases.py pre.txt --output pre-sem-duplicatas.txt
+```
+
+O limpador mantém a primeira ocorrência na ordem original e não sobrescreve
+nenhum arquivo. Compara após normalizar Unicode e espaços, sem ignorar
+acentos, pontuação ou maiúsculas. Use `--ignore-case` só se quiser juntar
+variações de maiúsculas e minúsculas. Ele não detecta paráfrases. Em JSONL,
+a primeira ocorrência mantém os metadados; se você depende de `source_id`
+para a divisão agrupada, use o JSONL original com `split_dataset.py
+--input-format jsonl --deduplicate` em vez de limpar antes.
+
+Se você gerou uma cópia limpa, use-a como entrada da divisão abaixo.
+
+Divida o corpus para que o vocabulário **não veja a validação**:
 
 ```bash
 python split_dataset.py dataset/corpus.txt \
     --output dataset/split-v1 --val-fraction 0.10 --seed 42
 ```
 
-A divisão é por hash do documento (sem o terminador de linha), reproduzível:
-duplicatas exatas vão ao mesmo split. Não faz deduplicação nem detecta
-paráfrases. Em datasets pequenos, a proporção efetiva pode diferir; se
-validação ficar vazia, use mais documentos. Se você tiver uma divisão externa
-já pronta, use diretamente os dois arquivos.
+A divisão é reproduzível e agrupa documentos pela chave normalizada por
+padrão, colocando duplicatas no mesmo lado. Ela mantém todas as ocorrências
+a menos que se use `--deduplicate`. Não detecta paráfrases. Em datasets
+pequenos, a proporção efetiva pode diferir; se a validação ficar vazia, use
+mais documentos. Se você tiver uma divisão externa já pronta, use
+diretamente os dois arquivos.
 
 Para praticar sem corpus real, crie um TXT sintético:
 ```bash
