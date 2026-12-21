@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Teste de modelos NumPy V1/V2/V3, sem PyTorch."""
+"""Teste de modelos NumPy V1/V2/V3/V4, sem PyTorch."""
 import argparse
 import json
 import sys
@@ -58,7 +58,7 @@ def probability_reporter(tok,limit,stream=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model",required=True,help="Pasta V1/V2/V3 ou caminho best.npz/last.npz")
+    p.add_argument("--model",required=True,help="Pasta V1/V2/V3/V4 ou NPZ de pesos")
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--chat",help="Pergunta com marcadores USER/ASSISTANT")
     mode.add_argument("--prompt",help="Continuação de texto comum (pré-treino)")

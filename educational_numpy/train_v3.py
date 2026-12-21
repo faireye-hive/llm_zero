@@ -9,7 +9,7 @@ import numpy as np
 
 from config import ModelConfig
 from tokenizer_v5 import SegmentationRegularizer
-from .checkpoint_v2 import save, load_v3, load_model, restore_optimizer
+from .checkpoint_v2 import save, load_v3, load_v4, load_model, restore_optimizer
 from .data_v2 import DataV2
 from .model import NumpyLLM
 from .optimizer import AdamW
@@ -25,11 +25,11 @@ COUNTERS = {"targets": 0, "assistant_targets": 0, "weighted_targets": 0.,
             "bytes": 0, "microbatches": 0}
 
 
-def parse_args():
-    p = argparse.ArgumentParser(description=__doc__)
+def parse_args(version=3):
+    p = argparse.ArgumentParser(description=__doc__ if version==3 else "Trainer NumPy V4: objetivos experimentais MDL")
     p.add_argument("--data", required=True)
     p.add_argument("--output", required=True)
-    p.add_argument("--steps", type=int, default=1000, help="Total de updates desta execução V3, inclusive resume")
+    p.add_argument("--steps", type=int, default=1000, help="Total de updates desta execução, inclusive resume")
     for key in ARCH:
         p.add_argument("--"+key.replace("_", "-"), type=int)
     for key in ("batch_size", "seed", "eval_batches", "eval_every", "patience",
@@ -50,8 +50,16 @@ def parse_args():
     p.add_argument("--keep-every", type=int, default=0)
     p.add_argument("--log-every", type=int, default=10)
     group = p.add_mutually_exclusive_group()
-    group.add_argument("--resume", action="store_true", help="Retoma last.npz V3, incluindo scheduler e contadores")
-    group.add_argument("--init-from", help="Importa pesos V1/V2/V3; novo AdamW e scheduler")
+    group.add_argument("--resume", action="store_true", help=f"Retoma last.npz V{version}, incluindo scheduler e contadores")
+    group.add_argument("--init-from", help="Importa pesos compatíveis; novo AdamW e scheduler")
+    if version==4:
+        group.add_argument("--arch-from",help="Usa só a configuração de arquitetura, inicializando pesos aleatórios")
+        p.add_argument("--mdl-mode",choices=["none","rate","quant","variational"])
+        for key in ("mdl_weight","mdl_scale","quant_step","quant_strength","posterior_std"):
+            p.add_argument("--"+key.replace("_","-"),type=float)
+        for key in ("mdl_warmup_steps","gmm_components"):
+            p.add_argument("--"+key.replace("_","-"),type=int)
+        p.add_argument("--eval-quantized",action=argparse.BooleanOptionalAction,default=None)
     a = p.parse_args()
     if min(a.steps, a.save_every, a.log_every) <= 0 or a.keep_every < 0:
         p.error("steps/save-every/log-every devem ser positivos; keep-every >= 0")
@@ -86,18 +94,28 @@ def progress(counters, totals):
                                        if totals["text_bytes"] else None)}
 
 
-def main():
-    a = parse_args()
+def main(version=3):
+    a = parse_args(version)
+    defaults=DEFAULTS
+    if version==4:
+        from .mdl_loss import DEFAULTS as MDL_DEFAULTS, MDLObjective
+        from .complexity import complexity_metrics
+        from .quantization import quantized_clone
+        defaults={**DEFAULTS,**MDL_DEFAULTS}
     out = Path(a.output).resolve()
     old = initial = model = path = None
     if a.resume:
-        model, _, old, path = load_v3(out/"last.npz")
+        model, _, old, path = (load_v4 if version==4 else load_v3)(out/"last.npz")
     elif a.init_from:
         model, _, initial, path = load_model(a.init_from)
     base_cfg = model.cfg.to_dict() if model is not None else ARCH
+    if version==4 and a.arch_from:
+        reference, _, _, _ = load_model(a.arch_from)
+        base_cfg=reference.cfg.to_dict()
+        del reference
     arch = {k: getattr(a, k) if getattr(a, k) is not None else base_cfg[k] for k in ARCH}
-    baseline = old["settings"] if old else DEFAULTS
-    s = {k: getattr(a, k) if getattr(a, k) is not None else baseline[k] for k in DEFAULTS}
+    baseline = old["settings"] if old else defaults
+    s = {k: getattr(a, k) if getattr(a, k) is not None else baseline[k] for k in defaults}
     if (min(s["batch_size"], s["eval_every"], s["grad_accum_steps"], s["sample_beam_width"]) <= 0
             or min(s["eval_batches"], s["patience"], s["seed"], s["generate_every"], s["sample_max_new_tokens"]) < 0
             or not all(math.isfinite(s[k]) for k in ("lr", "weight_decay", "clip_grad",
@@ -124,9 +142,11 @@ def main():
         if cfg != model.cfg or data.identity["tokenizer_sha256"] != origin["data"]["tokenizer_sha256"]:
             raise ValueError("Arquitetura ou tokenizer diferente do checkpoint inicial")
     schedule = setup_schedule(a, s, old)
-    opt = AdamW(model.parameters(), lr=s["lr"], weight_decay=s["weight_decay"])
     lengths = token_byte_lengths(data.tok)
     totals = corpus_totals(data, lengths)
+    mdl = MDLObjective(model,s,totals["canonical_targets"]) if version==4 else None
+    extras=mdl.params if mdl is not None else {}
+    opt = AdamW([*model.parameters(),*extras.values()], lr=s["lr"], weight_decay=s["weight_decay"])
     counters = dict(COUNTERS)
     regularizer = SegmentationRegularizer(data.tok, s["subword_dropout"]) if s["subword_dropout"] else None
     start = stale = 0
@@ -137,7 +157,7 @@ def main():
     if old:
         if old["settings"] != s or old["data"] != data.identity or old["corpus_totals"] != totals:
             raise ValueError("Resume incompatível: configuração/dataset alterado. Use --init-from.")
-        restore_optimizer(path, model, opt, old)
+        restore_optimizer(path, model, opt, old, extras)
         start, best, stale = old["step"], old["best_val"], old["stale"]
         counters = dict(old["counters"])
         if (set(counters) != set(COUNTERS) or any(not math.isfinite(v) or v < 0 for v in counters.values())
@@ -151,7 +171,7 @@ def main():
         shutil.copyfile(data.token_path, out/"tokenizer_v4.json")
 
     logs = out/"metrics.jsonl"
-    print(f"NumPy V3: {cfg.parameter_count():,} parâmetros | vocab={cfg.vocab_size} | "
+    print(f"NumPy V{version}: {cfg.parameter_count():,} parâmetros | vocab={cfg.vocab_size} | "
           f"microbatch={s['batch_size']} | acumulação={s['grad_accum_steps']} | "
           f"batch efetivo={s['batch_size']*s['grad_accum_steps']} | dropout={s['dropout']} | "
           f"segmentação={s['subword_dropout']} | LR pico={schedule.peak_lr:g} | "
@@ -162,19 +182,25 @@ def main():
                "best_metric": metric, "init_from": origin_info, **progress(counters, totals)})
 
     def persist(step, better=False, archive=False):
-        meta = {"version": 3, "config": cfg.to_dict(), "settings": s,
+        meta = {"version": version, "config": cfg.to_dict(), "settings": s,
                 "data": data.identity, "step": step, "best_val": best, "best_metric": metric,
                 "stale": stale, "scheduler": schedule.state_dict(step), "counters": dict(counters),
                 "corpus_totals": totals, "init_from": origin_info}
-        save(out/"last.npz", model, opt, meta)
+        save(out/"last.npz", model, opt, meta, extras)
         if better:
-            save(out/"best.npz", model, opt, meta)
+            save(out/"best.npz", model, opt, meta, extras)
         if archive:
-            save(out/f"step-{step:08d}.npz", model, opt, meta)
+            save(out/f"step-{step:08d}.npz", model, opt, meta, extras)
 
     def validation(step):
         nonlocal best, stale
         val = evaluate_v3(model, data, s["batch_size"], s["eval_batches"], s["seed"]+777, lengths)
+        if mdl is not None:
+            val.update(complexity_metrics(model,data.identity["tokenizer_sha256"],s["quant_step"]))
+            if s["eval_quantized"]:
+                quantized = evaluate_v3(quantized_clone(model,s["quant_step"]),data,s["batch_size"],
+                                        s["eval_batches"],s["seed"]+777,lengths)
+                val.update({"quantized_"+k:v for k,v in quantized.items()})
         score = float(val[metric])
         if not math.isfinite(score):
             raise FloatingPointError("Validação não finita")
@@ -212,10 +238,20 @@ def main():
                 batch = regularize_batch(data, batch, regularizer, augment_rng)
             batches.append(batch)
             dropout_rngs.append(np.random.default_rng(np.random.SeedSequence([s["seed"], step, micro, 2])))
-        loss, weighted = accumulate_gradients(model, batches, s["loss_mode"], s["user_weight"],
+        training_model=model
+        if mdl is not None:
+            param_rng=np.random.default_rng(np.random.SeedSequence([s["seed"],step,0,3]))
+            training_model=mdl.prepare(param_rng)
+        loss, weighted = accumulate_gradients(training_model, batches, s["loss_mode"], s["user_weight"],
                                               s["dropout"], dropout_rngs)
+        extra_log={}
+        if mdl is not None:
+            extra_log=mdl.add_penalty(step)
+            extra_log["objective_loss"]=loss+extra_log["mdl_penalty"]
         opt.lr = schedule.lr_at(step)
         norm = opt.step(clip=s["clip_grad"])
+        if mdl is not None:
+            mdl.after_step()
         real = sum(int(valid.sum()) for _, _, valid, _ in batches)
         assistant = sum(int((valid & mask).sum()) for _, _, valid, mask in batches)
         byte_count = sum(int(lengths[y[valid]].sum()) for _, y, valid, _ in batches)
@@ -228,7 +264,7 @@ def main():
         if step == start+1 or step%a.log_every == 0 or step == a.steps:
             log(logs, {"event": "train", "step": step, "loss": loss, "grad_norm": norm,
                        "real_targets": real, "assistant_targets": assistant,
-                       "weighted_targets": weighted, "lr": opt.lr, **progress(counters, totals),
+                       "weighted_targets": weighted, "lr": opt.lr, **extra_log, **progress(counters, totals),
                        "targets_per_second": session_targets/max(1e-9, time.perf_counter()-t0)})
         better = stop = False
         if step%s["eval_every"] == 0 or step == a.steps:

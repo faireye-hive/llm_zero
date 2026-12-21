@@ -45,7 +45,7 @@ class NumpyLLM:
         a,z=pair[...,0],pair[...,1]
         return stack([a*c-z*s,a*s+z*c]).reshape(b,h,t,d)
 
-    def forward(self,ids,dropout=0.,rng=None):
+    def forward(self,ids,dropout=0.,rng=None,params=None):
         # Explicit train-only inverted dropout on both residual branches.
         # Inference/evaluation calls retain the original forward path.
         if not 0 <= dropout < 1 or (dropout and rng is None):
@@ -62,12 +62,13 @@ class NumpyLLM:
         b,t=ids.shape
         d,h=self.cfg.dim,self.cfg.heads
         hd=d//h
-        x=self.params["embedding"][ids]
+        params=self.params if params is None else params
+        x=params["embedding"][ids]
         # Máscara constante impede acesso ao futuro.
         mask=np.triu(np.full((t,t),-1e9,dtype=self.dtype),k=1)
         for j in range(self.cfg.layers):
             p=f"layer{j}."
-            w=lambda name:self.params[p+name]
+            w=lambda name:params[p+name]
             y=self.rmsnorm(x,w("norm1"))@w("qkv")
             qkv=y.reshape(b,t,3,h,hd)
             q,k,v=[qkv[:,:,i].transpose(0,2,1,3) for i in range(3)]
@@ -77,9 +78,9 @@ class NumpyLLM:
             x=x+dropped(y@w("out"))
             y=self.rmsnorm(x,w("norm2"))
             x=x+dropped(((y@w("gate")).silu()*(y@w("up")))@w("down"))
-        x=self.rmsnorm(x,self.params["norm"])
+        x=self.rmsnorm(x,params["norm"])
         # Weight tying: usa a matriz de embedding transposta.
-        return x@self.params["embedding"].transpose(1,0)
+        return x@params["embedding"].transpose(1,0)
 
     def loss(self,ids,targets):
         return cross_entropy(self.forward(ids),targets)

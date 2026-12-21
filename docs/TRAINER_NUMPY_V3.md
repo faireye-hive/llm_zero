@@ -1,5 +1,8 @@
 # Trainer NumPy V3
 
+A versão [V4 experimental — MDL](TRAINER_NUMPY_V4.md) adiciona objetivos de
+compressibilidade, exportação quantizada e benchmark de paridade. O V3 continua disponível.
+
 Backend totalmente NumPy. Preserva o treinador V2, os pesos existentes e o
 tokenizer_v4.json original. Não exige PyTorch, outro dataset ou retokenização.
 O formato do checkpoint V3 guarda scheduler e contadores, além dos pesos e

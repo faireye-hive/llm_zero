@@ -23,13 +23,17 @@ def resolve(path):
         raise FileNotFoundError(p)
     return p
 
-def save(path,model,optimizer,metadata):
+def save(path,model,optimizer,metadata,extra_params=None):
     path=Path(path)
     arrays={"__metadata__":np.frombuffer(json.dumps(metadata,allow_nan=False).encode("utf-8"),dtype=np.uint8)}
     for i,(k,p) in enumerate(model.params.items()):
         arrays["weight::"+k]=p.data
         arrays["m::"+k]=optimizer.m[i]
         arrays["v::"+k]=optimizer.v[i]
+    for i,(k,p) in enumerate((extra_params or {}).items(),len(model.params)):
+        arrays["aux::"+k]=p.data
+        arrays["auxm::"+k]=optimizer.m[i]
+        arrays["auxv::"+k]=optimizer.v[i]
     with tempfile.NamedTemporaryFile(dir=path.parent,suffix=".npz",delete=False) as f:
         tmp=Path(f.name)
         try:
@@ -57,6 +61,9 @@ def _load_npz(path, versions):
         meta=json.loads(z["__metadata__"].tobytes().decode("utf-8"))
         if meta.get("version") not in versions:
             raise ValueError(f"Checkpoint NumPy incompatível; versões aceitas: {versions}")
+        if meta.get("version")=="numpy-lattice-v1":
+            from .quantization import load_quantized
+            return load_quantized(path)
         token_path=path.parent/"tokenizer_v4.json"
         if sha256(token_path)!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Tokenizador incompatível")
@@ -74,7 +81,10 @@ def load_v2(path):
 def load_v3(path):
     return _load_npz(path, (3,))
 
-def restore_optimizer(path,model,opt,meta):
+def load_v4(path):
+    return _load_npz(path, (4,))
+
+def restore_optimizer(path,model,opt,meta,extra_params=None):
     with np.load(path,allow_pickle=False) as z:
         for i,(k,p) in enumerate(model.params.items()):
             for tag,arr in (("m",opt.m),("v",opt.v)):
@@ -82,15 +92,29 @@ def restore_optimizer(path,model,opt,meta):
                 if a.shape!=p.data.shape or not np.isfinite(a).all():
                     raise ValueError(f"Estado AdamW inválido: {k}")
                 arr[i]=a.copy()
+        extra_params=extra_params or {}
+        expected={tag+k for k in extra_params for tag in ("aux::","auxm::","auxv::")}
+        actual={k for k in z.files if k.startswith(("aux::","auxm::","auxv::"))}
+        if expected!=actual:
+            raise ValueError("Estado auxiliar MDL incompatível")
+        for i,(k,p) in enumerate(extra_params.items(),len(model.params)):
+            for tag,dest in (("aux::",None),("auxm::",opt.m),("auxv::",opt.v)):
+                a=z[tag+k]
+                if a.shape!=p.data.shape or a.dtype!=p.data.dtype or not np.isfinite(a).all():
+                    raise ValueError(f"Estado auxiliar inválido: {k}")
+                if dest is None:
+                    p.data[...]=a
+                else:
+                    dest[i]=a.copy()
         opt.t=int(meta["step"])
         if opt.t<0:
             raise ValueError("Passo inválido")
 
 def load_model(path):
-    """Compatibilidade com diretórios/pesos V1 e checkpoints V2/V3."""
+    """Compatibilidade com diretórios/pesos V1, checkpoints V2/V3/V4 e pesos quantizados."""
     path=resolve(path)
     if path.name=="weights.npz":
         from .inference import load
         model,tok=load(path.parent)
         return model,tok,{"version":1,"data":{"tokenizer_sha256":sha256(path.parent/"tokenizer_v4.json")}},path
-    return _load_npz(path, (2, 3))
+    return _load_npz(path, (2, 3, 4, "numpy-lattice-v1"))
