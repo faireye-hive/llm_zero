@@ -106,12 +106,13 @@ não misture checkpoints ou tokens de execuções diferentes.
 
 ```bash
 python3 prepare_chat_dataset.py dataset/conversas.jsonl --existing-tokenizer tokens/pre-limpo-v1/tokenizer_v4.json --output tokens/conversas-pre-limpo-v1 &&
-OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/conversas-pre-limpo-v1 --init-from checkpoints/pre-limpo-v4/best.npz --output checkpoints/conversas-pre-limpo-v1 --loss-mode assistant --steps 300 --lr 0.0005 --eval-every 50 --save-every 50 --long-conversations skip
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/conversas-pre-limpo-v1 --init-from checkpoints/pre-limpo-v4/best.npz --output checkpoints/conversas-pre-limpo-v1 --loss-mode assistant --mdl-mode none --steps 300 --lr 0.0005 --eval-every 50 --save-every 50 --long-conversations skip
 ```
 
 `--init-from` importa os pesos e começa com um otimizador novo, sem alterar
 o checkpoint original. `--loss-mode assistant` calcula o erro nos tokens das
-respostas; as perguntas continuam no contexto. Com `--long-conversations skip`,
+respostas; as perguntas continuam no contexto. Para o primeiro teste,
+`--mdl-mode none` desativa a penalidade MDL e isola o ajuste de conversas. Com `--long-conversations skip`,
 conversas longas demais para a janela do checkpoint são descartadas.
 Confira os totais do treino: se muitas foram puladas, encurte os exemplos.
 
