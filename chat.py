@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Teste de modelos NumPy V1/V2, sem PyTorch."""
+"""Teste de modelos NumPy V1/V2/V3, sem PyTorch."""
 import argparse
 import json
 import sys
@@ -8,7 +8,7 @@ from educational_numpy.checkpoint_v2 import load_model
 from educational_numpy.sampling import generate_utf8
 from educational_numpy.search import beam_search, predict_words, score_path
 from educational_numpy.data_v2 import DataV2
-from educational_numpy.loss_v2 import evaluate
+from educational_numpy.training_v3 import evaluate_v3
 
 def make_prompt(tok,text,system=None):
     p=[tok.SPECIAL["<BOS>"]]
@@ -58,7 +58,7 @@ def probability_reporter(tok,limit,stream=None):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model",required=True,help="Pasta V1/V2 ou caminho best.npz/last.npz")
+    p.add_argument("--model",required=True,help="Pasta V1/V2/V3 ou caminho best.npz/last.npz")
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--chat",help="Pergunta com marcadores USER/ASSISTANT")
     mode.add_argument("--prompt",help="Continuação de texto comum (pré-treino)")
@@ -163,10 +163,11 @@ def main():
         print(f"Total resolvido:             {100*(result.word_mass+result.no_word_mass):.6f}%")
     elif a.eval_data:
         data=DataV2(a.eval_data,model.cfg.context,
+                    sampling=meta.get("settings",{}).get("sampling","auto"),
                     long_conversations=meta.get("settings",{}).get("long_conversations","error"))
         if data.identity["tokenizer_sha256"]!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Dataset com tokenizer incompatível")
-        scores=evaluate(model,data,a.batch_size,a.eval_batches,a.seed)
+        scores=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)
         print(json.dumps(scores,ensure_ascii=False,indent=2))
         if data.sampling=="conversation":
             for i in range(min(a.examples,data.count("val"))):

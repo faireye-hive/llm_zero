@@ -45,7 +45,17 @@ class NumpyLLM:
         a,z=pair[...,0],pair[...,1]
         return stack([a*c-z*s,a*s+z*c]).reshape(b,h,t,d)
 
-    def forward(self,ids):
+    def forward(self,ids,dropout=0.,rng=None):
+        # Explicit train-only inverted dropout on both residual branches.
+        # Inference/evaluation calls retain the original forward path.
+        if not 0 <= dropout < 1 or (dropout and rng is None):
+            raise ValueError("Dropout inválido ou RNG de treino ausente")
+        def dropped(value):
+            if not dropout:
+                return value
+            mask=(rng.random(value.data.shape)>=dropout).astype(value.data.dtype)
+            mask/=1.-dropout
+            return value*mask
         ids=np.asarray(ids,dtype=np.int64)
         if ids.ndim!=2 or not 0<ids.shape[1]<=self.cfg.context:
             raise ValueError("IDs fora da forma/contexto")
@@ -64,9 +74,9 @@ class NumpyLLM:
             q,k=self.rope(q),self.rope(k)
             scores=(q@k.transpose(0,1,3,2))*(hd**-.5)+mask
             y=(scores.softmax()@v).transpose(0,2,1,3).reshape(b,t,d)
-            x=x+y@w("out")
+            x=x+dropped(y@w("out"))
             y=self.rmsnorm(x,w("norm2"))
-            x=x+(((y@w("gate")).silu()*(y@w("up")))@w("down"))
+            x=x+dropped(((y@w("gate")).silu()*(y@w("up")))@w("down"))
         x=self.rmsnorm(x,self.params["norm"])
         # Weight tying: usa a matriz de embedding transposta.
         return x@self.params["embedding"].transpose(1,0)

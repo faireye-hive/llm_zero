@@ -1,5 +1,8 @@
 # Trainer NumPy V2
 
+O [Trainer NumPy V3](TRAINER_NUMPY_V3.md) acrescenta scheduler, acumulação,
+dropout, regularização de segmentação e métricas; o V2 continua disponível.
+
 Tudo funciona apenas com Python e NumPy. A V1 é preservada, incluindo o
 carregamento de pesos antigos no novo `chat.py`.
 

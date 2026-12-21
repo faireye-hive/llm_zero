@@ -51,12 +51,12 @@ def _copy_weights(model, arrays,prefix="weight::"):
             raise ValueError(f"Peso inválido: {name}")
         p.data[:]=a
 
-def load_v2(path):
+def _load_npz(path, versions):
     path=resolve(path)
     with np.load(path,allow_pickle=False) as z:
         meta=json.loads(z["__metadata__"].tobytes().decode("utf-8"))
-        if meta.get("version")!=2:
-            raise ValueError("Checkpoint NumPy V2 incompatível")
+        if meta.get("version") not in versions:
+            raise ValueError(f"Checkpoint NumPy incompatível; versões aceitas: {versions}")
         token_path=path.parent/"tokenizer_v4.json"
         if sha256(token_path)!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Tokenizador incompatível")
@@ -67,6 +67,12 @@ def load_v2(path):
         model=NumpyLLM(cfg)
         _copy_weights(model,z)
     return model,tok,meta,path
+
+def load_v2(path):
+    return _load_npz(path, (2,))
+
+def load_v3(path):
+    return _load_npz(path, (3,))
 
 def restore_optimizer(path,model,opt,meta):
     with np.load(path,allow_pickle=False) as z:
@@ -81,10 +87,10 @@ def restore_optimizer(path,model,opt,meta):
             raise ValueError("Passo inválido")
 
 def load_model(path):
-    """Compatibilidade com diretórios/pesos V1 e checkpoints V2."""
+    """Compatibilidade com diretórios/pesos V1 e checkpoints V2/V3."""
     path=resolve(path)
     if path.name=="weights.npz":
         from .inference import load
         model,tok=load(path.parent)
         return model,tok,{"version":1,"data":{"tokenizer_sha256":sha256(path.parent/"tokenizer_v4.json")}},path
-    return load_v2(path)
+    return _load_npz(path, (2, 3))
