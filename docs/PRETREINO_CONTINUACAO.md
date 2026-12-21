@@ -46,10 +46,37 @@ OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 -
 ```
 
 Ao final, `last.npz` é o checkpoint mais recente, e `best.npz` é o escolhido
-pela métrica de validação. Se o treino foi interrompido depois de salvar
-`last.npz`, repita o mesmo comando acrescentando `--resume`. Não use
-`--resume` em dados novos. Se mudar o texto, gere outra pasta de tokens:
-editar o TXT não altera os binários já criados.
+pela métrica de validação. Use `last.npz` para retomar; compare também
+`best.npz` quando for testar a qualidade.
+
+### Retomar ou treinar mais passos
+
+Mantenha a mesma pasta de saída e os mesmos tokens. Se o treino parou antes
+de terminar, rode:
+
+```bash
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/pre-limpo-v1 --output checkpoints/pre-limpo-v4 --resume --steps 5000 --save-every 500
+```
+
+Se os 5.000 passos já terminaram e você quer **mais 3.000**, troque
+`--steps 5000` por **`--steps 8000`**. O número é o objetivo total, não o
+número de passos extras. A retomada carrega `last.npz` e preserva o otimizador
+e o agendamento original da taxa de aprendizado. No exemplo acima, depois
+do passo 5.000 ela permanece em `0.0003`. Não tente mudar esse agendamento
+com `--resume`.
+
+O mesmo vale para o ajuste de conversas: se o treino da próxima seção já tem
+300 passos, este comando vai até 600 sem iniciar outro modelo:
+
+```bash
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 python3 -m educational_numpy.train_v4 --data tokens/conversas-pre-limpo-v1 --output checkpoints/conversas-pre-limpo-v1 --resume --steps 600 --save-every 50
+```
+
+Se mudar os dados, gere outra pasta de tokens: editar o TXT não altera os
+binários já criados. Para iniciar outra fase com dados novos ou uma nova
+taxa de aprendizado, use uma pasta de saída nova e `--init-from` apontando
+para o checkpoint anterior, **sem** `--resume`. Isso reaproveita os pesos
+(quando arquitetura e tokenizer são iguais), mas reinicia o otimizador.
 
 ### Testar o checkpoint
 
