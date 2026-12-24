@@ -23,8 +23,8 @@ class AdamW:
             # float32 models keep float32 moments instead of widening them.
             g=p.grad.astype(self.m[i].dtype,copy=False)*scale
             vg=g.astype(self.v[i].dtype,copy=False)
-            self.m[i]=self.b1*self.m[i]+(1-self.b1)*g
-            self.v[i]=self.b2*self.v[i]+(1-self.b2)*vg*vg
+            self.m[i]=np.asarray(self.b1*self.m[i]+(1-self.b1)*g, dtype=self.m[i].dtype)
+            self.v[i]=np.asarray(self.b2*self.v[i]+(1-self.b2)*vg*vg, dtype=self.v[i].dtype)
             m=self.m[i]/(1-self.b1**self.t)
             v=self.v[i]/(1-self.b2**self.t)
             if p.data.ndim>=2:

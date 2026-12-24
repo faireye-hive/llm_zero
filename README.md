@@ -484,3 +484,27 @@ Resultados executados neste desenvolvimento: [TESTES.md](TESTES.md).
 conseguiram inicializar o transporte de rede Gloo neste ambiente
 restrito. CUDA e precisão mista também não foram testados aqui.
 Valide primeiro em uma GPU e depois duas no Kaggle com poucos passos.
+
+### Pipeline local para Ryzen 5 4600G
+
+O script `scripts/run_ryzen4600g.sh` prepara um corpus TXT, separa treino e
+validação, treina o tokenizador e inicia o pré-treino isolado por documento.
+Por padrão usa o trainer **NumPy V4**, sem PyTorch. Ajuste a quantidade de
+threads e passos conforme a sua máquina.
+
+```bash
+OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 STEPS=5000 bash scripts/run_ryzen4600g.sh dataset/pre-limpo.txt
+python3 scripts/plot_metrics.py checkpoints/ptbr-ryzen4600g/metrics.jsonl
+```
+
+Use `BACKEND=torch` explicitamente se quiser o trainer PyTorch opcional, com
+atenção por documento, loss ponderada, dropout e validação detalhada. Em ambos
+os backends a geração suporta cache KV dentro do contexto, mantendo o caminho
+sem cache para comparação (`chat.py --no-kv-cache` na geração normal).
+
+O resumo de métricas funciona sem bibliotecas adicionais; `--png caminho.png`
+requer matplotlib. Consulte [o roteiro de treino](docs/TREINO%20DOGEMINI.md)
+para exemplos de retomada e inferência. Não publique corpus, tokens ou
+checkpoints locais junto ao código. Checkpoints PyTorch de versões anteriores
+podem ser importados com `--init-from` (novo otimizador/scheduler e validação);
+não misture métricas de protocolos diferentes.

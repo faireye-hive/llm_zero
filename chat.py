@@ -80,6 +80,8 @@ def main():
     p.add_argument("--max-new-tokens",type=int,default=64)
     p.add_argument("--temperature",type=float,default=0.)
     p.add_argument("--top-k",type=int,default=40)
+    p.add_argument("--kv-cache", action=argparse.BooleanOptionalAction, default=True,
+                   help="Usa cache KV na geração normal; --no-kv-cache compara o cálculo completo")
     p.add_argument("--seed",type=int,default=42)
     p.add_argument("--show-probs",type=int,nargs="?",const=10,default=0,
                    metavar="N",help="Exibe os N tokens mais prováveis por passo (padrão: 10 quando ativado; 0 desativa)")
@@ -127,7 +129,8 @@ def main():
         if not use_beam:
             endings=[]
             result=generate_utf8(model,tok,ids,a.max_new_tokens,a.temperature,a.top_k,a.seed,
-                                 on_step=reporter,on_finish=(lambda r,n:endings.append((r,n))) if a.diagnose else None)
+                                 on_step=reporter,on_finish=(lambda r,n:endings.append((r,n))) if a.diagnose else None,
+                                 use_cache=a.kv_cache)
             if a.diagnose:
                 completion_diagnostic(result,*endings[0])
             return tok.decode(result)

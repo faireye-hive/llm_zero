@@ -27,7 +27,7 @@ class UTF8Sampler:
         return allowed
 
 def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
-                  on_step=None, on_finish=None):
+                  on_step=None, on_finish=None, *, use_cache=True):
     """Optional on_step receives (step, IDs, base_probs, sample_probs, chosen).
 
     Base probabilities use temperature 1 over all valid UTF-8 candidates.
@@ -50,9 +50,20 @@ def generate_utf8(model,tok,prompt,max_new=64,temperature=0.,top_k=40,seed=42,
     pending=b""
     complete=0
     reason="token_budget"
+    past_kvs = None
+    cache_forward = getattr(model, "_forward_kv", None) if use_cache else None
     for step in range(1,max_new+1):
-        with no_grad():
-            logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
+        if callable(cache_forward) and len(ids) <= model.cfg.context:
+            if past_kvs is None:
+                scores, past_kvs = cache_forward([ids])
+            else:
+                scores, past_kvs = cache_forward([[ids[-1]]], past_kvs, len(ids)-1)
+            logits = scores[0]
+        else:
+            # The previous sliding-window semantics reset positions when the context is full.
+            past_kvs = None
+            with no_grad():
+                logits=model.forward([ids[-model.cfg.context:]]).data[0,-1]
         transitions=sampler.transitions(pending)
         candidates=np.array(sorted(transitions),dtype=np.int64)
         scores=logits[candidates].astype(np.float64)

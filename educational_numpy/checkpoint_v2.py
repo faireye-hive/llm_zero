@@ -100,7 +100,8 @@ def restore_optimizer(path,model,opt,meta,extra_params=None):
         for i,(k,p) in enumerate(extra_params.items(),len(model.params)):
             for tag,dest in (("aux::",None),("auxm::",opt.m),("auxv::",opt.v)):
                 a=z[tag+k]
-                if a.shape!=p.data.shape or a.dtype!=p.data.dtype or not np.isfinite(a).all():
+                if (a.shape!=p.data.shape or not np.isfinite(a).all()
+                        or (a.dtype!=p.data.dtype if dest is None else a.dtype not in (np.float32, np.float64))):
                     raise ValueError(f"Estado auxiliar inválido: {k}")
                 if dest is None:
                     p.data[...]=a
