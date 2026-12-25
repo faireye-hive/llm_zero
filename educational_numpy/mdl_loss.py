@@ -97,11 +97,11 @@ class MDLObjective:
         self.sampled=SampledModel(self.model,parameters)
         return self.sampled
 
-    def add_penalty(self,step):
+    def add_penalty(self,step, multiplier=1.):
         """Accumulate complexity gradient ONCE after all data microbatches."""
         s=self.s
         mode=s["mdl_mode"]
-        weight=self.weight_at(step) if mode!="none" else 0.
+        weight=self.weight_at(step)*multiplier if mode!="none" else 0.
         factor=weight/self.n
         rate=grid=0.
         if mode in ("rate","quant"):

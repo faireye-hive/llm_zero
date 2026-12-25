@@ -39,7 +39,7 @@ class Tensor:
             grad=unbroadcast(grad,self.data.shape)
             self.grad=grad.copy() if self.grad is None else self.grad+grad
 
-    def backward(self):
+    def backward(self, *, release=False):
         if self.data.size!=1:
             raise ValueError("backward requer loss escalar")
         if not self.requires_grad:
@@ -49,22 +49,32 @@ class Tensor:
             return
         order=[]
         seen=set()
-        def visit(t):
-            if t not in seen:
-                seen.add(t)
-                for parent in t.parents:
-                    visit(parent)
+        # Iterative postorder also handles very deep shared blocks.
+        pending = [(self, False)]
+        while pending:
+            t, expanded = pending.pop()
+            if expanded:
                 order.append(t)
-        visit(self)
+            elif t not in seen:
+                seen.add(t)
+                pending.append((t, True))
+                pending.extend((parent, False) for parent in reversed(t.parents))
+        seen.clear()
         # Clear only intermediates; shared parameter leaves should accumulate
         # gradients across backward calls (including separate microbatches).
         for t in order:
             if t.parents:
                 t.grad=None
         self.grad=np.ones_like(self.data)
-        for t in reversed(order):
+        while order:
+            t = order.pop()
             if t.grad is not None and t._backward is not None:
                 t._backward()
+            if release and t.parents:
+                # Single-use training graph. Preserve parameter gradients.
+                t._backward = None
+                t.parents = ()
+                t.grad = None
 
     @staticmethod
     def wrap(x):
@@ -195,4 +205,14 @@ def cross_entropy(logits,targets):
             g[np.arange(n),y]-=1
             logits.add_grad((g.reshape(shape)/n)*out.grad)
         out._backward=back
+    return out
+
+
+def scatter_tokens(values, mask):
+    """Inverso de x[mask] para máscara booleana de batch × tempo."""
+    restored = np.zeros((*mask.shape, values.data.shape[-1]), dtype=values.data.dtype)
+    restored[mask] = values.data
+    out = Tensor(restored, values.requires_grad, (values,))
+    if out.requires_grad:
+        out._backward = lambda: values.add_grad(out.grad[mask])
     return out

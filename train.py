@@ -259,6 +259,8 @@ def main():
         }
         settings.update({"precision": precision, "world_size": world, "sampling": data.sampling})
         identity = {k: data.manifest[k] for k in ("vocab_size", "tokenizer_sha256")}
+        if data.turn_end == "each":
+            identity["turn_end"] = data.turn_end
         identity.update({k: data.manifest[k]["sha256"] for k in ("train", "val")})
 
         torch.manual_seed(a.seed)

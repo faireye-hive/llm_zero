@@ -38,7 +38,17 @@ def assistant_targets(sequence):
             mask[i]=role==ASSISTANT
     return mask[1:]
 
-def pad_conversations(sequences):
+def turn_end_policy(manifest, sampling):
+    """Dados antigos conservam exatamente a supervisão do checkpoint original."""
+    policy = manifest.get("turn_end", "final")
+    if policy not in ("each", "final"):
+        raise ValueError("Política turn_end inválida")
+    if policy == "each" and sampling != "conversation":
+        raise ValueError("EOS por turno exige --sampling conversation ou auto")
+    return policy
+
+
+def pad_conversations(sequences, *, turn_end="final"):
     """Preenche à direita. A atenção causal não vê PAD futuro."""
     if not sequences:
         raise ValueError("Lote vazio")
@@ -53,6 +63,12 @@ def pad_conversations(sequences):
         y[i,:n]=seq[1:]
         valid[i,:n]=True
         assistant[i,:n]=assistant_targets(seq)
+        if turn_end == "each":
+            # O próximo USER é fornecido pelo cliente. Na saída desse passo,
+            # o modelo precisa encerrar a resposta. O histórico em x é intacto.
+            stops = np.flatnonzero(y[i,:n] == USER)[1:]
+            y[i,stops] = EOS
+            assistant[i,stops] = True
     return x,y,valid,assistant
 
 def loss_weights(valid, assistant, mode, user_weight):
@@ -100,6 +116,7 @@ class DataV2:
             raise ValueError("Amostragem inválida")
         if self.sampling=="conversation" and not chat:
             raise ValueError("Conversas exigem prepare_chat_dataset.py")
+        self.turn_end=turn_end_policy(m,self.sampling)
         if packed_eval not in ("once","windows"):
             raise ValueError("packed_eval deve ser once ou windows")
         self.packed_eval=packed_eval
@@ -149,8 +166,11 @@ class DataV2:
                 self.spans[name]=np.asarray(spans,dtype=np.int64)
     @property
     def identity(self):
-        return {"tokenizer_sha256":self.manifest["tokenizer_sha256"],
-                **{s:self.manifest[s]["sha256"] for s in ("train","val")}}
+        result = {"tokenizer_sha256": self.manifest["tokenizer_sha256"],
+                  **{s: self.manifest[s]["sha256"] for s in ("train", "val")}}
+        if self.turn_end == "each":
+            result["turn_end"] = self.turn_end
+        return result
     def count(self,split):
         if self.sampling=="conversation":
             return len(self.spans[split])
@@ -160,7 +180,7 @@ class DataV2:
         return self.arrays[split][lo:hi].astype(np.int64)
     def batch(self,split,indices):
         if self.sampling=="conversation":
-            return pad_conversations([self.sequence(split,int(i)) for i in indices])
+            return pad_conversations([self.sequence(split,int(i)) for i in indices], turn_end=self.turn_end)
         a=self.arrays[split]
         width=min(self.context,len(a)-1)
         d=a[np.asarray(indices)[:,None]+np.arange(width+1)[None,:]].astype(np.int64)
@@ -181,24 +201,30 @@ class DataV2:
                 rejected=a[indices+1]==BOS
         return self.batch(split,indices)
     def validation_batches(self,batch_size,max_batches,seed):
+        yield from self.evaluation_batches(batch_size,max_batches,seed,"val")
+
+    def evaluation_batches(self,batch_size,max_batches,seed,split):
+        """Mesmo protocolo nos dois conjuntos, sem dropout nem atualização."""
+        if split not in ("train", "val"):
+            raise ValueError("Partição inválida")
         if not getattr(self,"packed_document_isolation",False):
-            yield from self._validation_batches(batch_size,max_batches,seed)
+            yield from self._validation_batches(batch_size,max_batches,seed,split)
             return
         found=False
-        for x,y,valid,assistant in self._validation_batches(batch_size,max_batches,seed):
+        for x,y,valid,assistant in self._validation_batches(batch_size,max_batches,seed,split):
             # A cap can select only artificial transitions, e.g. with context=1.
             if valid.any():
                 found=True
                 yield x,y,valid,assistant
         if not found:
             # The validated stream starts with BOS→text/EOS, never EOS→BOS.
-            yield self.batch("val",[0])
+            yield self.batch(split,[0])
 
-    def _validation_batches(self,batch_size,max_batches,seed):
+    def _validation_batches(self,batch_size,max_batches,seed,split):
         if self.sampling=="packed" and self.packed_eval=="once":
             # Index chunks by the targets they score. Context can overlap;
             # scored targets cannot. The short final chunk borrows left context.
-            targets=len(self.arrays["val"])-1
+            targets=len(self.arrays[split])-1
             width=min(self.context,targets)
             stride=max(1,width//2)
             n=1+(targets-width+stride-1)//stride
@@ -214,15 +240,15 @@ class DataV2:
                 lo=np.where(ids==0,0,width+(ids-1)*stride)
                 hi=np.minimum(targets,width+ids*stride)
                 starts=hi-width
-                x,y,valid,assistant=self.batch("val",starts)
+                x,y,valid,assistant=self.batch(split,starts)
                 valid &= starts[:,None]+np.arange(width)[None,:]>=lo[:,None]
                 yield x,y,valid,assistant
             return
-        n=self.count("val")
+        n=self.count(split)
         if max_batches:
             count=min(n,max_batches*batch_size)
             indices=np.random.default_rng(seed).choice(n,count,replace=False)
         else:
             indices=np.arange(n)
         for i in range(0,len(indices),batch_size):
-            yield self.batch("val",indices[i:i+batch_size])
+            yield self.batch(split,indices[i:i+batch_size])

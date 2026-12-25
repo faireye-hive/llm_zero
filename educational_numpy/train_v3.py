@@ -9,7 +9,7 @@ import numpy as np
 
 from config import ModelConfig
 from tokenizer_v5 import SegmentationRegularizer
-from .checkpoint_v2 import save, load_v3, load_v4, load_model, restore_optimizer
+from .checkpoint_v2 import save, load_v3, load_v4, load_v5, load_model, restore_optimizer
 from .data_v2 import DataV2
 from .model import NumpyLLM
 from .optimizer import AdamW
@@ -27,7 +27,7 @@ COUNTERS = {"targets": 0, "assistant_targets": 0, "weighted_targets": 0.,
 
 
 def parse_args(version=3):
-    p = argparse.ArgumentParser(description=__doc__ if version==3 else "Trainer NumPy V4: objetivos experimentais MDL")
+    p = argparse.ArgumentParser(description=__doc__ if version==3 else f"Trainer NumPy V{version}: objetivos experimentais MDL")
     p.add_argument("--data", required=True)
     p.add_argument("--output", required=True)
     p.add_argument("--steps", type=int, default=1000, help="Total de updates desta execução, inclusive resume")
@@ -60,7 +60,7 @@ def parse_args(version=3):
     group = p.add_mutually_exclusive_group()
     group.add_argument("--resume", action="store_true", help=f"Retoma last.npz V{version}, incluindo scheduler e contadores")
     group.add_argument("--init-from", help="Importa pesos compatíveis; novo AdamW e scheduler")
-    if version==4:
+    if version >= 4:
         group.add_argument("--arch-from",help="Usa só a configuração de arquitetura, inicializando pesos aleatórios")
         p.add_argument("--mdl-mode",choices=["none","rate","quant","variational"])
         for key in ("mdl_weight","mdl_scale","quant_step","quant_strength","posterior_std"):
@@ -68,6 +68,9 @@ def parse_args(version=3):
         for key in ("mdl_warmup_steps","gmm_components"):
             p.add_argument("--"+key.replace("_","-"),type=int)
         p.add_argument("--eval-quantized",action=argparse.BooleanOptionalAction,default=None)
+    if version == 5:
+        from .training_v5 import add_options
+        add_options(p)
     a = p.parse_args()
     if min(a.steps, a.save_every, a.log_every) <= 0 or a.keep_every < 0:
         p.error("steps/save-every/log-every devem ser positivos; keep-every >= 0")
@@ -105,19 +108,22 @@ def progress(counters, totals):
 def main(version=3):
     a = parse_args(version)
     defaults=DEFAULTS
-    if version==4:
+    if version >= 4:
         from .mdl_loss import DEFAULTS as MDL_DEFAULTS, MDLObjective
         from .complexity import complexity_metrics
         from .quantization import quantized_clone
         defaults={**DEFAULTS,**MDL_DEFAULTS}
+    if version == 5:
+        from . import training_v5 as v5
+        defaults = {**defaults, **v5.DEFAULTS, "mdl_mode": "none"}
     out = Path(a.output).resolve()
     old = initial = model = path = None
     if a.resume:
-        model, _, old, path = (load_v4 if version==4 else load_v3)(out/"last.npz")
+        model, _, old, path = {3: load_v3, 4: load_v4, 5: load_v5}[version](out/"last.npz")
     elif a.init_from:
         model, _, initial, path = load_model(a.init_from)
     base_cfg = model.cfg.to_dict() if model is not None else ARCH
-    if version==4 and a.arch_from:
+    if version >= 4 and a.arch_from:
         reference, _, _, _ = load_model(a.arch_from)
         base_cfg=reference.cfg.to_dict()
         del reference
@@ -150,6 +156,18 @@ def main(version=3):
                            old["settings"]["sample_prompts"] if old else default_prompts)
     cfg = ModelConfig(data.tok.vocab_size, **arch,
                       **{k: base_cfg[k] for k in ("rope_theta", "norm_eps") if k in base_cfg})
+    adaptive = curriculum = None
+    if version == 5:
+        cfg = v5.configure(a, base_cfg, cfg, s)
+        curriculum = v5.Curriculum(data, s)
+        if s["adaptive_mdl"]:
+            adaptive = v5.AdaptiveMDL(old["adaptive_state"] if old else None)
+        if initial and "repeats" not in base_cfg and model.cfg.to_dict() == {
+                k: v for k, v in cfg.to_dict().items() if k not in v5.ARCH}:
+            # Explicit warm start from a legacy checkpoint with matching physical blocks.
+            upgraded = NumpyLLM(cfg, seed=s["seed"])
+            upgraded.params = model.params
+            model = upgraded
     if model is None:
         model = NumpyLLM(cfg, seed=s["seed"])
     else:
@@ -159,13 +177,14 @@ def main(version=3):
     schedule = setup_schedule(a, s, old)
     lengths = token_byte_lengths(data.tok)
     totals = corpus_totals(data, lengths)
-    mdl = MDLObjective(model,s,totals["canonical_targets"]) if version==4 else None
+    mdl = MDLObjective(model,s,totals["canonical_targets"]) if version >= 4 else None
     extras=mdl.params if mdl is not None else {}
     opt = AdamW([*model.parameters(),*extras.values()], lr=s["lr"], weight_decay=s["weight_decay"])
     counters = dict(COUNTERS)
     regularizer = SegmentationRegularizer(data.tok, s["subword_dropout"]) if s["subword_dropout"] else None
     start = stale = 0
     best = None
+    best_step = old.get("best_step") if old else None
     origin_info = None if initial is None else {
         "version": initial["version"], "step": initial.get("step"), "path": str(path)}
     metric = "assistant_loss" if data.sampling == "conversation" else "all_loss"
@@ -201,6 +220,10 @@ def main(version=3):
                 "data": data.identity, "step": step, "best_val": best, "best_metric": metric,
                 "stale": stale, "scheduler": schedule.state_dict(step), "counters": dict(counters),
                 "corpus_totals": totals, "init_from": origin_info}
+        if version == 5:
+            meta["best_step"] = best_step
+        if adaptive is not None:
+            meta["adaptive_state"] = adaptive.state()
         save(out/"last.npz", model, opt, meta, extras)
         if better:
             save(out/"best.npz", model, opt, meta, extras)
@@ -208,7 +231,7 @@ def main(version=3):
             save(out/f"step-{step:08d}.npz", model, opt, meta, extras)
 
     def validation(step, *, report_only=False):
-        nonlocal best, stale
+        nonlocal best, stale, best_step
         val = evaluate_v3(model, data, s["batch_size"], s["eval_batches"], s["seed"]+777, lengths)
         if mdl is not None:
             val.update(complexity_metrics(model,data.identity["tokenizer_sha256"],s["quant_step"]))
@@ -224,7 +247,7 @@ def main(version=3):
         if not report_only:
             better = best is None or score < best
             if better:
-                best, stale = score, 0
+                best, stale, best_step = score, 0, step
             else:
                 stale += 1
             stop = s["patience"] > 0 and stale >= s["patience"]
@@ -249,15 +272,19 @@ def main(version=3):
     t0 = time.perf_counter()
     session_targets = 0
     for step in range(start+1, a.steps+1):
+        train_data = curriculum.at(step) if curriculum else data
+        monitor = s.get("monitor_every", 0)
+        if monitor and step % monitor == 0:
+            model.trace = []
         batches, dropout_rngs = [], []
         for micro in range(s["grad_accum_steps"]):
             # Stateless streams keyed by optimizer update, microbatch, purpose.
             # Inference frequency and process restarts do not change training RNG.
             rng = np.random.default_rng(np.random.SeedSequence([s["seed"], step, micro, 0]))
-            batch = data.sample("train", s["batch_size"], rng)
+            batch = train_data.sample("train", s["batch_size"], rng)
             if regularizer is not None:
                 augment_rng = np.random.default_rng(np.random.SeedSequence([s["seed"], step, micro, 1]))
-                batch = regularize_batch(data, batch, regularizer, augment_rng)
+                batch = regularize_batch(train_data, batch, regularizer, augment_rng)
             batches.append(batch)
             dropout_rngs.append(np.random.default_rng(np.random.SeedSequence([s["seed"], step, micro, 2])))
         training_model=model
@@ -269,12 +296,22 @@ def main(version=3):
                                               packed_document_isolation=data.packed_document_isolation)
         extra_log={}
         if mdl is not None:
-            extra_log=mdl.add_penalty(step)
+            multiplier = adaptive.observe(loss) if adaptive else 1.
+            extra_log = mdl.add_penalty(step, multiplier)
+            if adaptive:
+                extra_log.update(mdl_multiplier=multiplier, train_loss_ema=adaptive.ema)
             extra_log["objective_loss"]=loss+extra_log["mdl_penalty"]
+        if version == 5:
+            extra_log["train_context"] = train_data.context
+            if model.trace is not None:
+                log(logs, {"event": "layers", "step": step, **v5.diagnostics(model)})
+                model.trace = None
         opt.lr = schedule.lr_at(step)
         norm = opt.step(clip=s["clip_grad"])
         if mdl is not None:
             mdl.after_step()
+        if s.get("sparsity_l1", 0.):
+            extra_log["block_zero_fraction"] = v5.shrink(model, opt.lr * s["sparsity_l1"])
         real = sum(int(valid.sum()) for _, _, valid, _ in batches)
         assistant = sum(int((valid & mask).sum()) for _, _, valid, mask in batches)
         byte_count = sum(int(lengths[y[valid]].sum()) for _, y, valid, _ in batches)
@@ -301,6 +338,11 @@ def main(version=3):
         if stop:
             print(f"Early stopping no passo {step}", flush=True)
             break
+    if version == 5:
+        print(f"Melhor passo agendado: {best_step} | {metric}={best:.6f}")
+        if best_step == 0:
+            print("Aviso: best.npz ainda contém o estado inicial. Confira a validação, "
+                  "a frequência de avaliação e teste last.npz explicitamente.")
     print(f"Treino salvo: {out}/last.npz | melhor: {out}/best.npz", flush=True)
 
 

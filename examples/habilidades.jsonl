@@ -1,0 +1,8 @@
+{"tipo":"perguntas","pergunta":"Complete com o plural de casa.","resposta":"casas"}
+{"tipo":"perguntas","pergunta":"O gato dormiu. Quem dormiu?","resposta":"O gato."}
+{"tipo":"chat","pergunta":["Meu nome é Lia.","Qual é meu nome?"],"resposta":"Lia."}
+{"tipo":"chat","pergunta":["Guarde a cor azul.","Qual era a cor?"],"resposta":"Azul."}
+{"tipo":"raciocinio","pergunta":"Quanto é 7 + 9? Use Resposta: número.","resposta":"16"}
+{"tipo":"raciocinio","pergunta":"Se A é B e B é C, A é C? Use Resposta: sim ou não.","resposta":"sim"}
+{"tipo":"codigo","pergunta":"Em Python, imprima o número 17.","resposta":"print(17)"}
+{"tipo":"codigo","pergunta":"Crie dobro(x) em Python.","resposta":"def dobro(x):\n    return 2 * x"}

@@ -8,10 +8,14 @@ export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-6}"
 export MKL_NUM_THREADS="${MKL_NUM_THREADS:-6}"
 
 INPUT="${1:-dataset/pre-limpo.txt}"
-SPLIT_DIR="${SPLIT_DIR:-dataset/split-v1}"
+if [[ -n "${RUN_ID:-}" && ! "$RUN_ID" =~ ^[a-zA-Z0-9][a-zA-Z0-9._-]*$ ]]; then
+  echo "Use letras, números, ponto, hífen ou sublinhado em RUN_ID" >&2
+  exit 2
+fi
+SPLIT_DIR="${SPLIT_DIR:-dataset/split-${RUN_ID:-v1}}"
 TOK_PATH="${TOK_PATH:-$SPLIT_DIR/tokenizer_v4.json}"
-TOKENS_DIR="${TOKENS_DIR:-tokens/ptbr-v1}"
-OUT_DIR="${OUT_DIR:-checkpoints/ptbr-ryzen4600g}"
+TOKENS_DIR="${TOKENS_DIR:-tokens/ptbr-${RUN_ID:-v1}}"
+OUT_DIR="${OUT_DIR:-checkpoints/ptbr-ryzen4600g${RUN_ID:+-$RUN_ID}}"
 VOCAB_SIZE="${VOCAB_SIZE:-4096}"
 STEPS="${STEPS:-2000}"
 BACKEND="${BACKEND:-numpy}"
@@ -20,26 +24,7 @@ if [[ "$BACKEND" != numpy && "$BACKEND" != torch ]]; then
   exit 2
 fi
 
-if [[ ! -f "$SPLIT_DIR/train.txt" || ! -f "$SPLIT_DIR/val.txt" ]]; then
-  echo "[1/4] Dividindo corpus: $INPUT -> $SPLIT_DIR"
-  python3 split_dataset.py "$INPUT" --output "$SPLIT_DIR" --val-fraction 0.10 --seed 42
-fi
-
-if [[ ! -f "$TOK_PATH" ]]; then
-  echo "[2/4] Treinando tokenizer V4 (vocab=$VOCAB_SIZE)"
-  python3 tokenizer_v4.py train "$SPLIT_DIR/train.txt" \
-    --vocab-size "$VOCAB_SIZE" --min-freq 2 --max-words 4 \
-    --output "$TOK_PATH"
-fi
-
-if [[ ! -f "$TOKENS_DIR/manifest.json" ]]; then
-  echo "[3/4] Gerando binários de tokens -> $TOKENS_DIR"
-  python3 prepare_dataset.py \
-    --train "$SPLIT_DIR/train.txt" \
-    --val "$SPLIT_DIR/val.txt" \
-    --tokenizer "$TOK_PATH" \
-    --output "$TOKENS_DIR" --check-overlap
-fi
+python3 -m scripts.prepare_ryzen "$INPUT" "$SPLIT_DIR" "$TOK_PATH" "$TOKENS_DIR" "$VOCAB_SIZE"
 
 echo "[4/4] Iniciando treino em CPU (Ryzen 5 4600G, $OMP_NUM_THREADS threads) -> $OUT_DIR"
 if [[ "$BACKEND" == torch ]]; then

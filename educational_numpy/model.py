@@ -1,8 +1,9 @@
 """Transformer causal didático, com todas as derivadas no autograd local."""
 import math
+from time import perf_counter
 import numpy as np
-from .autograd import Tensor, stack, cross_entropy, no_grad
-from config import ModelConfig
+from .autograd import Tensor, stack, cross_entropy, no_grad, scatter_tokens
+from .recursion import still_active
 from .data_v2 import PAD, BOS, EOS, USER, ASSISTANT, SYSTEM
 
 FORBIDDEN_GENERATION_IDS = (PAD, BOS, USER, ASSISTANT, SYSTEM)
@@ -14,6 +15,10 @@ class NumpyLLM:
         self.rng = np.random.default_rng(seed)
         self.dtype = dtype
         self.params = {}
+        self.repeats = getattr(cfg, "repeats", 1)
+        self.scale = getattr(cfg, "residual_scale", 1.)
+        self.threshold = getattr(cfg, "halt_threshold", 0.)
+        self.trace = None  # lista opcional, preenchida só nos passos de diagnóstico
         d, h = cfg.dim, cfg.hidden_dim
         res_std = 0.02 / math.sqrt(2 * cfg.layers) if residual_init_scale else 0.02
         self._add("embedding", (cfg.vocab_size, d))
@@ -70,6 +75,13 @@ class NumpyLLM:
     def _rmsnorm_array(self, x, w):
         return x * (np.mean(x * x, axis=-1, keepdims=True) + self.cfg.norm_eps) ** (-0.5) * w
 
+    def _residual(self, x, update, active):
+        if self.scale != 1.:
+            update = update * self.scale
+        if active is not None:
+            update = update * active
+        return x + update
+
     def forward(self, ids, dropout=0., rng=None, params=None, *, packed_document_isolation=False):
         # Explicit train-only inverted dropout on both residual branches.
         # Inference/evaluation calls retain the original forward path.
@@ -106,7 +118,13 @@ class NumpyLLM:
             mask = np.where(allowed[:, None], 0., -np.inf).astype(self.dtype)
         else:
             mask = np.triu(np.full((t, t), -np.inf, dtype=self.dtype), k=1)
-        for j in range(self.cfg.layers):
+        active = np.ones((b, t, 1), dtype=bool) if self.threshold else None
+        for depth in range(self.cfg.layers * self.repeats):
+            j = depth % self.cfg.layers
+            if self.trace is not None:
+                started = perf_counter()
+            if self.threshold and j == 0:
+                before = x.data
             p = f"layer{j}."
             w = lambda name: params[p + name]
             y = self.rmsnorm(x, w("norm1")) @ w("qkv")
@@ -115,9 +133,23 @@ class NumpyLLM:
             q, k = self.rope(q, positions), self.rope(k, positions)
             scores = (q @ k.transpose(0, 1, 3, 2)) * (hd ** -.5) + mask
             y = (scores.softmax() @ v).transpose(0, 2, 1, 3).reshape(b, t, d)
-            x = x + dropped(y @ w("out"))
-            y = self.rmsnorm(x, w("norm2"))
-            x = x + dropped(((y @ w("gate")).silu() * (y @ w("up"))) @ w("down"))
+            x = self._residual(x, dropped(y @ w("out")), active)
+            # Inactive tokens still supply keys and values to their neighbors.
+            # The position-wise FFN can safely omit them.
+            keep = active[..., 0] if self.threshold and not active.all() else None
+            if keep is None or keep.any():
+                y = self.rmsnorm(x if keep is None else x[keep], w("norm2"))
+                update = dropped(((y @ w("gate")).silu() * (y @ w("up"))) @ w("down"))
+                if keep is not None:
+                    update = scatter_tokens(update, keep)
+                x = self._residual(x, update, None)
+            if self.trace is not None:
+                self.trace.append({"depth": depth, "layer": j,
+                                   "forward_ms": (perf_counter() - started) * 1000,
+                                   "rms": float(np.sqrt(np.mean(x.data**2))),
+                                   "active": float(active.mean()) if self.threshold else 1.})
+            if self.threshold and j == self.cfg.layers - 1:
+                active = still_active(before, x.data, active, self.threshold, self.cfg.norm_eps)
         x = self.rmsnorm(x, params["norm"])
         # Weight tying: usa a matriz de embedding transposta.
         return x @ params["embedding"].transpose(1, 0)
@@ -137,7 +169,11 @@ class NumpyLLM:
         else:
             mask = None
         new_kvs = []
-        for j in range(self.cfg.layers):
+        active = np.ones((b, t, 1), dtype=bool) if self.threshold else None
+        for depth in range(self.cfg.layers * self.repeats):
+            j = depth % self.cfg.layers
+            if self.threshold and j == 0:
+                before = x
             p = f"layer{j}."
             w = lambda name: self.params[p + name].data
             y = self._rmsnorm_array(x, w("norm1")) @ w("qkv")
@@ -146,7 +182,7 @@ class NumpyLLM:
             q = self._rope_array(q, positions)
             k = self._rope_array(k, positions)
             if past_kvs is not None:
-                pk, pv = past_kvs[j]
+                pk, pv = past_kvs[depth]
                 k = np.concatenate((pk, k), axis=2)
                 v = np.concatenate((pv, v), axis=2)
             new_kvs.append((k, v))
@@ -157,11 +193,20 @@ class NumpyLLM:
             probs = np.exp(scores)
             probs /= probs.sum(axis=-1, keepdims=True)
             y = (probs @ v).transpose(0, 2, 1, 3).reshape(b, t, d)
-            x = x + y @ w("out")
-            y = self._rmsnorm_array(x, w("norm2"))
-            gate = y @ w("gate")
-            sig = np.exp(-np.logaddexp(0, -gate))
-            x = x + ((gate * sig) * (y @ w("up"))) @ w("down")
+            x = self._residual(x, y @ w("out"), active)
+            keep = active[..., 0] if self.threshold and not active.all() else None
+            if keep is None or keep.any():
+                y = self._rmsnorm_array(x if keep is None else x[keep], w("norm2"))
+                gate = y @ w("gate")
+                sig = np.exp(-np.logaddexp(0, -gate))
+                update = ((gate * sig) * (y @ w("up"))) @ w("down")
+                if keep is not None:
+                    restored = np.zeros_like(x)
+                    restored[keep] = update
+                    update = restored
+                x = self._residual(x, update, None)
+            if self.threshold and j == self.cfg.layers - 1:
+                active = still_active(before, x, active, self.threshold, self.cfg.norm_eps)
         x = self._rmsnorm_array(x[:, -1:, :], self.params["norm"].data)
         logits = x @ self.params["embedding"].data.T
         return logits[:, -1, :], new_kvs

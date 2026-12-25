@@ -39,16 +39,18 @@ def regularize_batch(data, batch, regularizer, rng):
     for i in range(len(x)):
         # For packed rows, BOS targets can be masked but remain in the input.
         # Dropping them before augmentation would silently rejoin documents.
-        targets = y[i, valid[i]] if data.sampling == "conversation" else y[i]
-        seq = [int(x[i, 0]), *map(int, targets)]
         if data.sampling == "conversation":
+            # Os alvos podem ter EOS no lugar de USER. Recupere os papéis de x.
+            n = int(valid[i].sum())
+            seq = [*map(int, x[i, :n]), int(y[i, n-1])]
             seqs.append(regularizer.split(seq, rng, max_length=data.context+1))
         else:
+            seq = [int(x[i, 0]), *map(int, y[i])]
             # The packed sample is a fixed-length context window, not a
             # document. Expanding it may move its right boundary left.
             seqs.append(regularizer.split(seq, rng)[:len(seq)])
     if data.sampling == "conversation":
-        return pad_conversations(seqs)
+        return pad_conversations(seqs, turn_end=getattr(data, "turn_end", "final"))
     arr = np.asarray(seqs, dtype=np.int64)
     x, y = arr[:, :-1], arr[:, 1:]
     valid = y != BOS if getattr(data, "packed_document_isolation", False) else np.ones_like(y, dtype=bool)
@@ -88,18 +90,20 @@ def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rng
         loss_sum += float(loss.data)*mass
         # Independent autograd graphs accumulate into the shared parameters.
         # Scaling by target mass is essential for padded/weighted chat.
-        (loss*(mass/total)).backward()
+        (loss*(mass/total)).backward(release=True)
     return loss_sum/total, total
 
 
-def evaluate_v3(model, data, batch_size, max_batches, seed, lengths=None):
+def evaluate_v3(model, data, batch_size, max_batches, seed, lengths=None, *, split="val"):
     """Teacher-forcing metrics, with canonical segmentation and dropout off."""
     lengths = token_byte_lengths(data.tok) if lengths is None else lengths
     stats = {name: {"nll": 0., "count": 0, "correct": 0, "bytes": 0, "text_nll": 0.}
              for name in ("all", "assistant")}
     forward_options = ({"packed_document_isolation": True}
                        if getattr(data, "packed_document_isolation", False) else {})
-    for x, y, valid, assistant in data.validation_batches(batch_size, max_batches, seed):
+    batches = (data.validation_batches(batch_size, max_batches, seed) if split == "val"
+               else data.evaluation_batches(batch_size, max_batches, seed, split))
+    for x, y, valid, assistant in batches:
         with no_grad():
             logits = model.forward(x, **forward_options).data
         nll = token_nll(logits, y)
