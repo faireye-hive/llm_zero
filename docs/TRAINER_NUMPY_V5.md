@@ -4,6 +4,8 @@ A V5 usa o autograd do projeto. O comando direto começa com uma passagem,
 escala residual 1 e MDL desligado. Cada alteração pode ser avaliada separadamente.
 A V4 continua acessível por `python3 -m educational_numpy.train_v4`.
 
+Para treinar perguntas e respostas, chat com histórico, código e raciocínio, siga a [oficina com notebooks para Kaggle e Colab](OFICINA_V5.md).
+
 ## 1. Treinar e retomar
 
 Execute na raiz. Se faltarem os tokens, siga a [preparação de texto](PRETREINO_CONTINUACAO.md).

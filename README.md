@@ -6,6 +6,8 @@ backpropagation e treinar em CPU, instale apenas
 
 | Objetivo | Ponto de partida |
 |---|---|
+| Treinar perguntas e respostas, chat, código e raciocínio | [Oficina V5 completa](docs/OFICINA_V5.md) |
+| Abrir a V5 na nuvem | [Google Colab](https://colab.research.google.com/github/faireye-hive/llm_zero/blob/17fb88f514d4b342133bc1d28f2ab746f8531366/notebook/v5_colab.ipynb) · [Kaggle](notebook/v5_kaggle.ipynb) |
 | Preparar texto, treinar e ajustar conversas | [Guia de português](docs/PRETREINO_CONTINUACAO.md) |
 | Testar recursão, currículo e generalização | [Trainer NumPy V5](docs/TRAINER_NUMPY_V5.md) |
 | Reproduzir os experimentos de compressão | [Trainer NumPy V4](docs/TRAINER_NUMPY_V4.md) |
