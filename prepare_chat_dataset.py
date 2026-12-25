@@ -3,8 +3,7 @@
 
 Format: {"messages": [{"role": "user", "content": "..."},
                        {"role": "assistant", "content": "..."}]}
-Outputs the V1 uint32 token stream, not assistant-only SFT.
-Place this script next to tokenizer_v4.py and prepare_dataset.py.
+The trainer selects the loss mask. In conversation mode each reply ends with an EOS target.
 """
 from __future__ import annotations
 
@@ -20,6 +19,7 @@ import numpy as np
 
 from tokenizer_v4 import HybridTokenizerV4
 from prepare_dataset import sha256
+from split_dataset import document_key
 
 ROLE_IDS = {"system": "<SYSTEM>", "user": "<USER>", "assistant": "<ASSISTANT>"}
 
@@ -53,12 +53,16 @@ def conversations(source):
                 raise ValueError(f"{source}: linha {lineno}: {e}") from e
 
 
-def split(source, train, val, fraction, seed):
-    """Group identical initial user messages in the same split."""
+def split(source, train, val, fraction, seed, *, group_by="normalized"):
+    """Agrupa pela primeira pergunta sem modificar o texto do exemplo."""
+    if group_by not in ("normalized", "exact"):
+        raise ValueError("Use --group-by normalized ou exact")
     counts = {"train": 0, "val": 0}
     with train.open("w", encoding="utf-8") as tr, val.open("w", encoding="utf-8") as va:
         for msgs in conversations(source):
             first_question = next(m["content"] for m in msgs if m["role"] == "user")
+            if group_by == "normalized":
+                first_question = document_key(first_question)
             key = str(seed).encode() + b"\0" + first_question.encode("utf-8")
             h = int.from_bytes(hashlib.blake2b(key, digest_size=8).digest(), "big")
             name = "val" if h / 2**64 < fraction else "train"
@@ -106,7 +110,10 @@ def encode_file(tok, source, dest):
 
 
 def prepare(source, output, vocab_size=4096, min_freq=2, val_fraction=.1,
-            seed=42, existing_tokenizer=None, keep_splits=False):
+            seed=42, existing_tokenizer=None, keep_splits=False, *,
+            group_by="normalized", turn_end="each"):
+    if turn_end not in ("each", "final"):
+        raise ValueError("Use --turn-end each ou final")
     if not 0 < val_fraction < 1:
         raise ValueError("--val-fraction deve estar entre 0 e 1")
     if vocab_size < 262 or min_freq < 1:
@@ -119,7 +126,7 @@ def prepare(source, output, vocab_size=4096, min_freq=2, val_fraction=.1,
     with tempfile.TemporaryDirectory(dir=out.parent) as d:
         tmp = Path(d)
         train, val = tmp / "train.jsonl", tmp / "val.jsonl"
-        counts = split(src, train, val, val_fraction, seed)
+        counts = split(src, train, val, val_fraction, seed, group_by=group_by)
         stage = tmp / "prepared"
         stage.mkdir()
         tok = HybridTokenizerV4()
@@ -138,9 +145,10 @@ def prepare(source, output, vocab_size=4096, min_freq=2, val_fraction=.1,
             "tokenizer_sha256": sha256(tokenfile),
             "document_policy": "JSONL conversation; BOS, role IDs, exact message content, EOS",
             "format": "chat_role_ids_v1",
-            "training_objective": "causal next-token on all tokens (not assistant-only SFT)",
+            "turn_end": turn_end,
+            "training_objective": "causal language modeling with trainer-selected loss mask",
             "source_sha256": source_hash,
-            "split": {"seed": seed, "val_fraction": val_fraction, "group": "exact first user message", "counts": counts},
+            "split": {"seed": seed, "val_fraction": val_fraction, "group": f"{group_by} first user message", "counts": counts},
         }
         for name, path in (("train", train), ("val", val)):
             manifest[name] = encode_file(tok, path, stage / (name + ".bin"))
@@ -162,9 +170,13 @@ def main():
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--existing-tokenizer", help="reutiliza vocabulário congelado em vez de treiná-lo")
     p.add_argument("--keep-splits", action="store_true", help="guarda train.jsonl e val.jsonl para auditoria")
+    p.add_argument("--group-by", choices=("normalized", "exact"), default="normalized",
+                   help="Chave da primeira pergunta. exact reproduz a divisão antiga")
+    p.add_argument("--turn-end", choices=("each", "final"), default="each",
+                   help="Alvo EOS em cada resposta ou somente na última (legado)")
     a = p.parse_args()
     prepare(a.source, a.output, a.vocab_size, a.min_freq, a.val_fraction,
-            a.seed, a.existing_tokenizer, a.keep_splits)
+            a.seed, a.existing_tokenizer, a.keep_splits, group_by=a.group_by, turn_end=a.turn_end)
 
 
 if __name__ == "__main__":

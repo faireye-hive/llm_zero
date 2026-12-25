@@ -6,57 +6,8 @@ import torch
 from prepare_dataset import sha256
 from tokenizer_v4 import HybridTokenizerV4
 
-PAD, BOS, EOS, USER, ASSISTANT, SYSTEM = 256, 257, 258, 259, 260, 261
-ROLES = {USER, ASSISTANT, SYSTEM}
-
-
-def assistant_targets(sequence):
-    """Máscara no alvo: apenas tokens do assistente e EOS final."""
-    seq = np.asarray(sequence)
-    if len(seq) < 4 or seq[0] != BOS or seq[-1] != EOS:
-        raise ValueError("Conversa sem BOS/EOS válidos")
-    mask = np.zeros(len(seq), dtype=bool)
-    role = None
-    expected = USER
-    for i, x in enumerate(seq[1:], 1):
-        x = int(x)
-        if x in ROLES:
-            if x == SYSTEM and i == 1:
-                role = x
-                continue
-            if x != expected:
-                raise ValueError("Ordem inválida de papéis na conversa")
-            role = x
-            expected = ASSISTANT if x == USER else USER
-        elif x == EOS:
-            if i != len(seq) - 1 or role != ASSISTANT:
-                raise ValueError("EOS fora do final da resposta")
-            mask[i] = True
-        elif x in (BOS, PAD):
-            raise ValueError("BOS/PAD inesperado dentro de conversa")
-        elif role is None:
-            raise ValueError("Conteúdo antes do primeiro papel")
-        else:
-            mask[i] = role == ASSISTANT
-    return mask[1:]
-
-
-def pad_conversations(sequences):
-    """Preenche à direita com PAD. Atenção causal não enxerga PAD futuro."""
-    if not sequences:
-        raise ValueError("Lote vazio")
-    width = max(len(s) - 1 for s in sequences)
-    x = np.full((len(sequences), width), PAD, dtype=np.int64)
-    y = np.full_like(x, PAD)
-    valid = np.zeros_like(x, dtype=bool)
-    assistant = np.zeros_like(x, dtype=bool)
-    for i, seq in enumerate(sequences):
-        n = len(seq) - 1
-        x[i, :n] = seq[:-1]
-        y[i, :n] = seq[1:]
-        valid[i, :n] = True
-        assistant[i, :n] = assistant_targets(seq)
-    return x, y, valid, assistant
+from educational_numpy.data_v2 import (PAD, BOS, EOS, USER, ASSISTANT, SYSTEM, ROLES,
+                                        assistant_targets, pad_conversations, turn_end_policy)
 
 
 def compute_loss_weights(valid, assistant, mode="all", user_weight=0.3):
@@ -102,6 +53,7 @@ class TokenDataset:
             raise ValueError("sampling deve ser auto, conversation ou packed")
         if self.sampling == "conversation" and not self.chat_format:
             raise ValueError("Conversas exigem prepare_chat_dataset.py")
+        self.turn_end = turn_end_policy(m, self.sampling)
         if packed_document_isolation and (self.sampling != "packed" or self.chat_format):
             raise ValueError("--packed-document-isolation exige pré-treino packed de texto (TXT/JSONL)")
         self.packed_document_isolation = bool(packed_document_isolation)
@@ -190,7 +142,7 @@ class TokenDataset:
             spans = self.spans[split]
             idx = torch.randint(len(spans), (batch_size,), generator=generator).numpy()
             seqs = [self.arrays[split][int(lo):int(hi)].astype(np.int64) for lo, hi in spans[idx]]
-            x_np, y_np, valid_np, assistant_np = pad_conversations(seqs)
+            x_np, y_np, valid_np, assistant_np = pad_conversations(seqs, turn_end=self.turn_end)
         else:
             a = self.arrays[split]
             width = min(context, len(a) - 1)
@@ -236,7 +188,7 @@ class TokenDataset:
             for i in range(0, len(indices), batch_size):
                 chunk = indices[i:i + batch_size]
                 seqs = [self.arrays["val"][int(lo):int(hi)].astype(np.int64) for lo, hi in spans[chunk]]
-                x_np, y_np, valid_np, assistant_np = pad_conversations(seqs)
+                x_np, y_np, valid_np, assistant_np = pad_conversations(seqs, turn_end=self.turn_end)
                 y_torch = y_np.copy()
                 y_torch[~valid_np] = -100
                 yield (

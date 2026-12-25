@@ -204,6 +204,8 @@ def main():
         scores=evaluate_v3(model,data,a.batch_size,a.eval_batches,a.seed)
         scores["eval_protocol"]=data.packed_eval if data.sampling=="packed" else data.sampling
         scores["packed_document_isolation"]=data.packed_document_isolation
+        if data.sampling=="conversation":
+            scores["turn_end"]=data.turn_end
         print(json.dumps(scores,ensure_ascii=False,indent=2))
         if data.sampling=="conversation":
             for i in range(min(6 if a.examples is None else a.examples,data.count("val"))):
