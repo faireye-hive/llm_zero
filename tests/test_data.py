@@ -1,7 +1,12 @@
 import tempfile
 from pathlib import Path
 import unittest
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise unittest.SkipTest("Requer o backend opcional PyTorch") from exc
 from split_dataset import split
 from tokenizer_v4 import HybridTokenizerV4,read_lines,selftest
 from prepare_dataset import prepare

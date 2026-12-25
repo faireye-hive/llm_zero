@@ -5,7 +5,7 @@ import math
 from pathlib import Path
 
 import numpy as np
-from config import ModelConfig
+from .recursion import numpy_config
 from tokenizer_v4 import HybridTokenizerV4
 from prepare_dataset import sha256
 from .model import NumpyLLM
@@ -90,7 +90,7 @@ def load_quantized(path):
         if sha256(token_path) != meta["data"]["tokenizer_sha256"]:
             raise ValueError("Tokenizador incompatível com pesos quantizados")
         tok = HybridTokenizerV4().load(token_path)
-        cfg = ModelConfig(**meta["config"])
+        cfg = numpy_config(meta["config"])
         if cfg.vocab_size != tok.vocab_size:
             raise ValueError("Vocabulário incompatível")
         model = NumpyLLM(cfg)

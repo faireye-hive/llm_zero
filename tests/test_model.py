@@ -1,5 +1,10 @@
 import unittest
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise unittest.SkipTest("Requer o backend opcional PyTorch") from exc
 from config import ModelConfig
 from model import ModularLLM
 from model.rope import RotaryEmbedding

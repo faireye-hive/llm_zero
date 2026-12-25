@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import tempfile
 import numpy as np
-from config import ModelConfig
+from .recursion import numpy_config
 from tokenizer_v4 import HybridTokenizerV4
 from prepare_dataset import sha256
 from .model import NumpyLLM
@@ -68,7 +68,7 @@ def _load_npz(path, versions):
         if sha256(token_path)!=meta["data"]["tokenizer_sha256"]:
             raise ValueError("Tokenizador incompatível")
         tok=HybridTokenizerV4().load(token_path)
-        cfg=ModelConfig(**meta["config"])
+        cfg=numpy_config(meta["config"])
         if cfg.vocab_size!=tok.vocab_size:
             raise ValueError("Vocabulário incompatível")
         model=NumpyLLM(cfg)
@@ -83,6 +83,9 @@ def load_v3(path):
 
 def load_v4(path):
     return _load_npz(path, (4,))
+
+def load_v5(path):
+    return _load_npz(path, (5,))
 
 def restore_optimizer(path,model,opt,meta,extra_params=None):
     with np.load(path,allow_pickle=False) as z:
@@ -112,10 +115,10 @@ def restore_optimizer(path,model,opt,meta,extra_params=None):
             raise ValueError("Passo inválido")
 
 def load_model(path):
-    """Compatibilidade com diretórios/pesos V1, checkpoints V2/V3/V4 e pesos quantizados."""
+    """Compatibilidade com diretórios/pesos V1, checkpoints V2/V3/V4/V5 e pesos quantizados."""
     path=resolve(path)
     if path.name=="weights.npz":
         from .inference import load
         model,tok=load(path.parent)
         return model,tok,{"version":1,"data":{"tokenizer_sha256":sha256(path.parent/"tokenizer_v4.json")}},path
-    return _load_npz(path, (2, 3, 4, "numpy-lattice-v1"))
+    return _load_npz(path, (2, 3, 4, 5, "numpy-lattice-v1"))

@@ -88,7 +88,7 @@ def accumulate_gradients(model, microbatches, mode, user_weight, dropout=0., rng
         loss_sum += float(loss.data)*mass
         # Independent autograd graphs accumulate into the shared parameters.
         # Scaling by target mass is essential for padded/weighted chat.
-        (loss*(mass/total)).backward()
+        (loss*(mass/total)).backward(release=True)
     return loss_sum/total, total
 
 

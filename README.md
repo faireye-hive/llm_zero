@@ -1,22 +1,38 @@
-# LLM Modular do Zero — V1
+# LLM Modular do Zero
 
-Uma LLM causal original, com o HybridTokenizer V4, arquitetura Transformer
-modular, preparação de corpus, treinamento, avaliação e inferência. Inclui
-também uma implementação didática de Transformer e backpropagation sem
-PyTorch: apenas NumPy. Veja [META.md](META.md) para as metas do projeto.
+Transformer causal em português com tokenizador próprio. Para estudar o
+backpropagation e treinar em CPU, instale apenas
+`python3 -m pip install -r requirements-numpy.txt`. Os pesos são gerados localmente.
 
-> O pacote entrega **código**, não uma IA já treinada. A demonstração
-> sintética serve para verificar o fluxo, não para gerar respostas úteis.
-> A V1 é um modelo base de continuação de texto; não é um chatbot alinhado.
+| Objetivo | Ponto de partida |
+|---|---|
+| Preparar texto, treinar e ajustar conversas | [Guia de português](docs/PRETREINO_CONTINUACAO.md) |
+| Testar recursão, currículo e generalização | [Trainer NumPy V5](docs/TRAINER_NUMPY_V5.md) |
+| Reproduzir os experimentos de compressão | [Trainer NumPy V4](docs/TRAINER_NUMPY_V4.md) |
+| Treinar com PyTorch em GPU | [Notebook do Kaggle](notebook/treino_llm_100m_kaggle.ipynb) |
+| Entender a implementação original | [Estrutura dos arquivos](#1-estrutura-dos-arquivos) |
 
+## V5 experimental em CPU
 
-Para melhorar a continuação de texto em português, veja o [guia de pré-treino e avaliação](docs/PRETREINO_CONTINUACAO.md).
+Para usuários com tokens de pré-treino prontos, este atalho inicia pesos novos
+e conserva os checkpoints anteriores.
 
-## Novo: Trainer NumPy V2 e chat.py
+```bash
+bash scripts/run_v5.sh tokens/pretrain-v1 checkpoints/pretrain-v5
+python3 chat.py --model checkpoints/pretrain-v5 --prompt "A padaria fica" --max-new-tokens 24
+```
 
-Para conversas JSONL, recomendamos agora o treinador NumPy V2. Ele preserva o
-backend V1 e acrescenta conversas independentes, loss all/assistant/weighted,
-validação periódica, early stopping, checkpoints retomáveis e geração UTF-8 válida.
+O atalho ativa pesos compartilhados e contexto crescente. O MDL, a parada
+por token e a esparsidade começam desligados. O [guia V5](docs/TRAINER_NUMPY_V5.md)
+explica como isolá-los em experimentos e como reservar um teste independente.
+O treinamento em texto aprende continuações. Para perguntas e respostas,
+use o ajuste de conversas com o mesmo vocabulário.
+
+## Compatibilidade com V2 e chat.py
+
+O treinador NumPy V2 permite reproduzir os experimentos anteriores com
+conversas independentes, loss all/assistant/weighted, validação periódica,
+early stopping e checkpoints retomáveis.
 
 ```bash
 python3 -m educational_numpy.train_v2 --data tokens/chat-v1 \\

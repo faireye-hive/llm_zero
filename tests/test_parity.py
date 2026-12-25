@@ -1,7 +1,12 @@
 """Compara a implementação de derivadas própria com PyTorch, mesmos pesos."""
 import unittest
 import numpy as np
-import torch
+try:
+    import torch
+except ModuleNotFoundError as exc:
+    if exc.name != "torch":
+        raise
+    raise unittest.SkipTest("Requer o backend opcional PyTorch") from exc
 from config import ModelConfig
 from model import ModularLLM
 from educational_numpy.model import NumpyLLM
