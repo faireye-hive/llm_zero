@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Teste de modelos NumPy V1/V2/V3/V4, sem PyTorch."""
+"""Teste de modelos NumPy V1/V2/V3/V4/V5, sem PyTorch."""
 import argparse
 import json
 import sys
 import numpy as np
 from educational_numpy.checkpoint_v2 import load_model
+from educational_numpy.dialogue import prompt_with_history
 from educational_numpy.sampling import generate_utf8
 from educational_numpy.search import beam_search, predict_words, requires_word_separator, score_path
 from educational_numpy.data_v2 import DataV2
@@ -67,11 +68,12 @@ def completion_diagnostic(tokens, reason, trimmed=0):
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--model",required=True,help="Pasta V1/V2/V3/V4 ou NPZ de pesos")
+    p.add_argument("--model",required=True,help="Pasta V1/V2/V3/V4/V5 ou NPZ de pesos")
     mode=p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--chat",help="Pergunta com marcadores USER/ASSISTANT")
     mode.add_argument("--prompt",help="Continuação de texto comum (pré-treino)")
     mode.add_argument("--interactive",action="store_true",help="Perguntas independentes pelo terminal")
+    mode.add_argument("--dialogue",action="store_true",help="Conversa com histórico em memória. /limpar reinicia")
     mode.add_argument("--score",action="append",metavar="TEXTO",
                       help="Compara textos/continuações; repita para vários candidatos")
     mode.add_argument("--eval-data",help="Pasta de tokens: avalia validação sem alterar pesos")
@@ -225,8 +227,10 @@ def main():
                 print("Continuação:",repr(answer))
             if not total:
                 print("Nenhum documento de validação tem prefixo e continuação elegíveis.",file=sys.stderr)
-    elif a.interactive:
-        print(f"Modelo: {path} | digite sair para encerrar. Cada pergunta é independente.")
+    elif a.interactive or a.dialogue:
+        history = []
+        note = "Histórico local. /limpar reinicia." if a.dialogue else "Cada pergunta é independente."
+        print(f"Modelo: {path} | digite sair para encerrar. {note}")
         while True:
             try:
                 q=input("Você: ")
@@ -236,7 +240,19 @@ def main():
                 break
             if q.strip():
                 try:
-                    print("IA:",generate(make_prompt(tok,q,a.system)))
+                    if a.dialogue and q.strip() == "/limpar":
+                        history.clear()
+                        print("Histórico apagado.")
+                        continue
+                    ids, kept = prompt_with_history(tok, q, history, model.cfg.context, a.system)
+                    answer = generate(ids)
+                    if a.dialogue:
+                        if kept < len(history):
+                            print("Os turnos mais antigos saíram do contexto.", file=sys.stderr)
+                        history = history[-kept:] if kept else []
+                        if answer.strip():
+                            history.append((q, answer))
+                    print("IA:", answer)
                 except ValueError as e:
                     print("Erro:",e)
     elif a.chat is not None:
