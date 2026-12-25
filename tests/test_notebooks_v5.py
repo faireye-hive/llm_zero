@@ -45,6 +45,10 @@ class NotebookTests(unittest.TestCase):
                 demo = run_notebook(platform, folder)
                 self.assertEqual(demo["meta"]["step"], 8)
                 self.assertEqual(len(demo["arquivos"]), 2)
+                before, after = demo["relatorio"]["models"]
+                self.assertEqual(before["text"]["delta_val_loss"], 0)
+                self.assertEqual(before["chat"]["val"]["tokens"], after["chat"]["val"]["tokens"])
+                self.assertEqual(demo["relatorio"]["datasets"]["chat"]["turn_end"], "each")
                 with ZipFile(demo["arquivos"][1]) as z:
                     self.assertIn("ajuste/model/last.npz", z.namelist())
                     self.assertIn("ajuste/tokens/val.bin", z.namelist())
