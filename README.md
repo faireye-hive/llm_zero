@@ -7,7 +7,8 @@ backpropagation e treinar em CPU, instale apenas
 | Objetivo | Ponto de partida |
 |---|---|
 | Treinar perguntas e respostas, chat, código e raciocínio | [Oficina V5 completa](docs/OFICINA_V5.md) |
-| Abrir a V5 na nuvem | [Google Colab](https://colab.research.google.com/github/faireye-hive/llm_zero/blob/17fb88f514d4b342133bc1d28f2ab746f8531366/notebook/v5_colab.ipynb) · [Kaggle](notebook/v5_kaggle.ipynb) |
+| Comparar a base com o ajuste de chat | [Métricas e testes de habilidades](docs/OFICINA_V5.md#comparacao) |
+| Abrir a V5 na nuvem | [Google Colab](https://colab.research.google.com/github/faireye-hive/llm_zero/blob/14722b62fa22140b12972826b20b99d6c46c41cc/notebook/v5_colab.ipynb) · [Kaggle](notebook/v5_kaggle.ipynb) |
 | Preparar texto, treinar e ajustar conversas | [Guia de português](docs/PRETREINO_CONTINUACAO.md) |
 | Testar recursão, currículo e generalização | [Trainer NumPy V5](docs/TRAINER_NUMPY_V5.md) |
 | Reproduzir os experimentos de compressão | [Trainer NumPy V4](docs/TRAINER_NUMPY_V4.md) |
@@ -37,8 +38,8 @@ conversas independentes, loss all/assistant/weighted, validação periódica,
 early stopping e checkpoints retomáveis.
 
 ```bash
-python3 -m educational_numpy.train_v2 --data tokens/chat-v1 \\
-    --output checkpoints/chat-v2 --steps 300 --loss-mode assistant \\
+python3 -m educational_numpy.train_v2 --data tokens/chat-v1 \
+    --output checkpoints/chat-v2 --steps 300 --loss-mode assistant \
     --context 64 --eval-every 50 --save-every 50 --patience 3
 python3 chat.py --model checkpoints/chat-v2 --chat "Que dia é hoje?"
 ```
@@ -294,8 +295,10 @@ python prepare_chat_dataset.py dataset/conversas.jsonl \
 
 Cada conversa recebe BOS (257), USER (259), ASSISTANT (260) e EOS (258).
 O sistema opcional usa SYSTEM (261). A sintaxe JSON não é tokenizada;
-o conteúdo textual é preservado. O split agrupa perguntas iniciais idênticas
-no mesmo conjunto, e o vocabulário aprende exclusivamente a partir do treino.
+o conteúdo textual é preservado. A divisão agrupa a primeira pergunta por caixa,
+espaços e composição Unicode. Só a chave de agrupamento é normalizada. O
+vocabulário aprende exclusivamente a partir do treino. Separe paráfrases por
+assunto antes de criar um teste externo.
 Para um corpus maior, experimente `--vocab-size 8192`.
 Para preservar os IDs de um modelo pré-treinado, use
 `--existing-tokenizer caminho/tokenizer_v4.json` em vez de criar outro vocabulário.
@@ -305,32 +308,21 @@ A saída contém `train.bin`, `val.bin`, `tokenizer_v4.json` e
 A opção `--keep-splits` também grava as divisões JSONL para auditoria local.
 Não publique datasets privados ou checkpoints no repositório.
 
-Para testar em NumPy, com um conjunto de dados pequeno:
+Para testar o fluxo em CPU com um conjunto pequeno, use uma pasta nova.
+O comando inicia pesos aleatórios. Se você tem uma base pronta, siga o
+[ajuste com o mesmo tokenizador](docs/OFICINA_V5.md#chat).
 
 ```bash
-python -m educational_numpy.train --data tokens/chat-v1 \
-    --steps 1000 --dim 32 --layers 2 --heads 4 --hidden-dim 64 \
-    --context 64 --batch-size 4 --output checkpoints/chat-v1
+python3 -m educational_numpy.train_v5 --data tokens/chat-v1 \
+    --steps 500 --dim 32 --layers 2 --heads 4 --hidden-dim 64 \
+    --context 128 --batch-size 4 --loss-mode assistant --sampling conversation \
+    --output checkpoints/chat-teste
+python3 chat.py --model checkpoints/chat-teste --chat "O que faz free -h?"
 ```
 
-A geração conversacional deve usar os mesmos marcadores reais do treino.
-Por exemplo, para o checkpoint NumPy:
-
-```python
-from educational_numpy.inference import load
-
-model, tok = load("checkpoints/chat-v1")
-prompt = [tok.SPECIAL["<BOS>"], tok.SPECIAL["<USER>"]]
-prompt += tok.encode("O que faz free -h?")
-prompt += [tok.SPECIAL["<ASSISTANT>"]]
-print(tok.decode(model.generate(prompt, max_new=40), errors="replace"))
-```
-
-**Objetivo atual:** previsão causal sobre todos os tokens. Não é SFT com
-loss mascarada somente nas respostas. Para pré-treinamento do zero, textos
-comuns e conversas podem ensinar linguagem por previsão do próximo token.
-Após o pré-treinamento, o modo assistant-only SFT poderá concentrar a loss
-nas respostas e no EOS, mantendo as perguntas no contexto de atenção.
+Nos dados novos, cada resposta ensina o modelo a prever EOS. O histórico
+mantém os papéis originais. Os dados antigos preservam a política de fim de
+conversa. Veja [compatibilidade e retomada](docs/OFICINA_V5.md#chat).
 
 ## 6. Escolher tamanho e fazer o primeiro treinamento
 
@@ -514,6 +506,21 @@ threads e passos conforme a sua máquina.
 OPENBLAS_NUM_THREADS=2 OMP_NUM_THREADS=2 STEPS=5000 bash scripts/run_ryzen4600g.sh dataset/pre-limpo.txt
 python3 scripts/plot_metrics.py checkpoints/ptbr-ryzen4600g/metrics.jsonl
 ```
+
+O script verifica o SHA-256 do corpus, a configuração do vocabulário e os
+arquivos intermediários antes de reutilizar dados. Se o corpus mudar, o cache
+estiver incompleto ou tiver sido criado antes desta versão, ele para antes
+do treino. Para criar pastas novas sem apagar o treino anterior, escolha um
+`RUN_ID` inédito. Caminhos definidos explicitamente têm prioridade.
+
+```bash
+unset SPLIT_DIR TOK_PATH TOKENS_DIR OUT_DIR
+RUN_ID=portugues-02 VOCAB_SIZE=2048 STEPS=5000 bash scripts/run_ryzen4600g.sh dataset/pre.txt
+```
+
+As saídas ficam em `dataset/split-portugues-02`, `tokens/ptbr-portugues-02`
+e `checkpoints/ptbr-ryzen4600g-portugues-02`. Para retomar um treino existente,
+use o trainer correspondente com `--resume` e os tokens originais.
 
 Use `BACKEND=torch` explicitamente se quiser o trainer PyTorch opcional, com
 atenção por documento, loss ponderada, dropout e validação detalhada. Em ambos

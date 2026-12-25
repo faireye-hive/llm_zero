@@ -2,7 +2,7 @@
 
 | Quero aprender a… | Comece por |
 |---|---|
-| Rodar tudo com exemplos | [Abrir no Google Colab](https://colab.research.google.com/github/faireye-hive/llm_zero/blob/17fb88f514d4b342133bc1d28f2ab746f8531366/notebook/v5_colab.ipynb) · [Notebook para Kaggle](../notebook/v5_kaggle.ipynb) |
+| Rodar tudo com exemplos | [Abrir no Google Colab](https://colab.research.google.com/github/faireye-hive/llm_zero/blob/14722b62fa22140b12972826b20b99d6c46c41cc/notebook/v5_colab.ipynb) · [Notebook para Kaggle](../notebook/v5_kaggle.ipynb) |
 | Continuar frases e programas | [Pré-treino](#pretreino) |
 | Responder perguntas | [Pares de pergunta e resposta](#qa) |
 | Usar contexto de turnos anteriores | [Chat com histórico](#chat) |
@@ -30,7 +30,7 @@ Não misture seus arquivos .pt com os .npz da oficina.
 
 ### Kaggle
 
-[Baixe o notebook](https://raw.githubusercontent.com/faireye-hive/llm_zero/17fb88f514d4b342133bc1d28f2ab746f8531366/notebook/v5_kaggle.ipynb)
+[Baixe o notebook](https://raw.githubusercontent.com/faireye-hive/llm_zero/14722b62fa22140b12972826b20b99d6c46c41cc/notebook/v5_kaggle.ipynb)
 e importe o arquivo .ipynb em um notebook do Kaggle. Em **Add Input**, anexe o
 dataset privado. Copie o caminho real do arquivo no painel de entradas, inclusive
 eventuais subpastas. O valor no exemplo é ilustrativo.
@@ -52,7 +52,7 @@ se os próprios dados estiverem lá. Sem Drive, os arquivos em `/content` podem
 desaparecer com a sessão. Baixe o ZIP antes de sair. Com Drive, gravar muitos
 checkpoints pode aumentar a latência.
 
-Os notebooks buscam o código no commit `caed0110` para que uma atualização da
+Os notebooks buscam o código no commit `caf24da2` para que uma atualização da
 branch não mude o experimento. Se a rede estiver desativada, use uma pasta local
 com esses módulos. Reinicie o kernel ao trocar de revisão. Não copie células
 isoladas para uma sessão vazia. As definições vêm das células anteriores.
@@ -140,17 +140,37 @@ carregador da oficina aceita este formato simples em UTF-8.
 A oficina converte cada par para `messages`. O comando original
 `prepare_chat_dataset.py` aceita diretamente o formato `messages` da próxima
 seção. Em ambos, o treinamento com `--loss-mode assistant` dá peso às respostas
-do assistente e ao EOS final. O modelo lê a pergunta para prever a resposta.
+do assistente e ao EOS que encerra cada resposta. O modelo lê a pergunta para prever a resposta.
 Um arquivo de fatos sem perguntas continua sendo material de pré-treino.
 
 Inclua perguntas com formulações variadas, respostas corretas e casos em que
 faltam dados. Reserve reformulações por assunto antes de gerar os arquivos.
-A divisão automática agrupa apenas perguntas iniciais idênticas. Três linhas
+A divisão automática agrupa a primeira pergunta com normalização Unicode NFC,
+caixa e espaços, preservando acentos e o conteúdo gravado. Ela não identifica
+paráfrases nem separa temas. Três linhas
 são exemplos de formato e podem produzir uma divisão vazia. A demonstração
 inclui dezenas de registros para testar o fluxo.
 
 <a id="chat"></a>
 ## 4. Chat com vários turnos
+
+#### Como o modelo aprende a parar
+
+Para cada resposta, o alvo seguinte passa a ser EOS (258). Em turnos
+intermediários, o USER que abre a próxima pergunta permanece na entrada.
+A saída nessa posição recebe EOS. Assim o modelo aprende a encerrar cada
+resposta e pode ler o histórico exatamente como ele chega em `--dialogue`.
+O vocabulário, a quantidade de posições e os pesos da base permanecem compatíveis.
+
+Aplique a mudança preparando **outra pasta** de tokens de chat com o
+tokenizador da base. Inicie o ajuste com `--init-from`. Para retomar um
+treino anterior com `--resume`, conserve a pasta original. Manifestos antigos
+usam EOS apenas no último turno. Para reproduzir a preparação anterior
+use `--group-by exact --turn-end final` em `prepare_chat_dataset.py`.
+O padrão novo `--turn-end each` requer amostragem `auto` ou `conversation`.
+A política integra a identidade dos dados verificada na retomada.
+
+#### Formato de entrada
 
 Cada registro representa uma conversa completa. Use um `system` opcional no
 início, alterne `user` e `assistant` e termine com uma resposta não vazia.
@@ -262,6 +282,47 @@ lab.fit("runs/chat", 8, interval=4, batch=2)
 lab.evaluate("runs/chat", checkpoint="last", examples=2)
 PY
 ```
+
+<a id="comparacao"></a>
+### Comparar o pré-treino com o ajuste
+
+Depois da demonstração acima, rode na raiz do repositório.
+
+```bash
+python3 -m educational_numpy.compare \
+    runs/base/model/last.npz runs/chat/model/last.npz \
+    --text-data runs/base/tokens --chat-data runs/chat/tokens \
+    --cases examples/habilidades.jsonl --batches 0 --seed 42
+```
+
+O primeiro modelo é a referência. Informe arquivos explícitos quando quiser
+comparar `best.npz` e `last.npz`. Todos precisam compartilhar o contexto e o
+tokenizador. As três fontes de avaliação são opcionais, com pelo menos uma
+obrigatória. O relatório JSON inclui identificadores dos dados e métricas
+agregadas, sem salvar perguntas ou respostas geradas.
+
+| Campo | Como interpretar |
+|---|---|
+| `text` | Texto com atenção isolada por documento. O protocolo `once` evita contar duas vezes o mesmo alvo. |
+| `chat` | Métricas de tokens das respostas e de encerramento. |
+| `delta_val_loss` | Loss de validação menos a da referência. Se cair em chat e subir em texto, investigue perda de desempenho após o ajuste. |
+| `loss_gap` | Loss de validação menos a de treino, ambas sem dropout. Uma diferença crescente pode indicar sobreajuste. |
+| `skills` | Contagens por tarefa. Divida cada acerto por `cases` para obter a fração. |
+
+`--batches 0` percorre treino e validação inteiros. Em corpus grande,
+comece com `--batches 32`. A amostra é a mesma para cada modelo. Para
+avaliar só texto ou só chat, omita a outra fonte e `--cases`.
+
+Os [oito casos](../examples/habilidades.jsonl) servem para testar o fluxo.
+Crie uma cópia com questões inéditas para seu domínio. Quando há dados de chat,
+o comparador rejeita casos cuja pergunta inicial normalizada já aparece no
+treino ou na validação de chat. Reserve também paráfrases e confira o pré-treino
+separadamente. Em vários turnos, o modelo usa as próprias respostas anteriores.
+`full_history` conta casos que conservaram o histórico inteiro. `exact` compara
+a resposta final após retirar espaços externos. Em raciocínio, `correct_final`
+lê a última linha no formato `Resposta: 16`. Em código, `syntax_ok` indica
+sintaxe Python aceita pelo analisador. O avaliador não executa código gerado.
+Resultados em poucos exemplos não estimam capacidade geral.
 
 ### Treino com seus dados
 

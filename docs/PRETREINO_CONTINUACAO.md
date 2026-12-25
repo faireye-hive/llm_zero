@@ -186,9 +186,9 @@ completas e coerentes no campo assistant; não misture formatos contraditórios.
 Reserve, **antes de treinar**, reformulações independentes para teste
 externo. Não as inclua no JSONL de treino. Separe também perguntas de
 assuntos não ensinados, para não confundir generalização de redação com
-aprendizado de fatos inéditos. O split do preparador agrupa perguntas
-iniciais idênticas, não paráfrases; teste externo precisa ser separado
-manualmente por família/origem.
+aprendizado de fatos inéditos. O preparador agrupa perguntas iniciais após
+normalizar caixa, espaços e Unicode. Separe paráfrases manualmente por família
+e origem antes de preparar o teste externo.
 
 ```bash
 python3 prepare_chat_dataset.py dataset/conversas-v2.jsonl \

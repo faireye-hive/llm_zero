@@ -51,9 +51,11 @@ respostas silenciosamente. Contexto maior aumenta o custo da atenção.
 
 | Modo | Alvos supervisionados |
 |---|---|
-| `all` | Todos os tokens reais seguintes, incluindo papéis e EOS. |
-| `assistant` | Conteúdo de todas as respostas e EOS final; perguntas são contexto. |
+| `all` | Todos os alvos válidos, incluindo os encerramentos. |
+| `assistant` | Texto das respostas e EOS por turno nos dados novos. Perguntas ficam no contexto. |
 | `weighted` | Respostas/EOS com peso 1; demais alvos reais com `--user-weight` (padrão 0.3). |
+
+Dados antigos usam EOS apenas no fim da conversa. Consulte [as opções de compatibilidade](OFICINA_V5.md#chat).
 
 O denominador da loss ponderada é a soma dos pesos, não a quantidade de
 posições do lote. A loss contém gradientes próprios de NumPy, sem PyTorch.
